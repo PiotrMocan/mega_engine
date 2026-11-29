@@ -1022,6 +1022,30 @@ int main() {
                 loaded_bc4->pixel_format == vcr::CookedTexturePixelFormat::bc4_unorm &&
                 loaded_bc4->mip_levels == 4U,
             "BC4 .vcrtex loads cleanly");
+
+        vcr::CookedTextureAsset block;
+        block.width = block.height = 4;
+        block.pixel_format = vcr::CookedTexturePixelFormat::bc4_unorm;
+        // Two repetitions of selectors 0..7, packed little-endian.
+        block.pixels = {12, 0, 0x88, 0xc6, 0xfa, 0x88, 0xc6, 0xfa};
+        std::vector<std::uint8_t> rgba;
+        std::string error;
+        auto check_palette = [&](const std::array<std::uint8_t, 8>& expected) {
+            if (!vcr::decode_bc_mip0_to_rgba8(block, rgba, error) || rgba.size() != 64) return false;
+            for (std::size_t pixel = 0; pixel < 16; ++pixel) {
+                const auto v = expected[pixel % 8];
+                const std::array<std::uint8_t, 4> grey{v, v, v, 255};
+                if (!std::equal(grey.begin(), grey.end(), rgba.begin() + 4 * pixel)) return false;
+            }
+            return true;
+        };
+        expect(check_palette({12, 0, 10, 8, 6, 5, 3, 1}), "BC4 preserves eight-level UNORM rounding");
+        std::swap(block.pixels[0], block.pixels[1]);
+        expect(check_palette({0, 12, 2, 4, 7, 9, 0, 255}), "BC4 preserves six-level UNORM rounding");
+        block.pixel_format = vcr::CookedTexturePixelFormat::bc7_unorm;
+        block.pixels.assign(16, 0);
+        expect(!vcr::decode_bc_mip0_to_rgba8(block, rgba, error) && rgba.empty(),
+               "BC7 without a mode bit clears output and reports a decode error");
     }
 
     {

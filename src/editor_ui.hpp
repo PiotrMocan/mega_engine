@@ -12,6 +12,9 @@
 #include "scene_document.hpp"
 #include "scene_history.hpp"
 #include "world_surface.hpp"
+#ifdef VCR_EDITOR_WHITEBOX
+#include "white_box.hpp"
+#endif
 #include "render_gui.hpp"
 
 #include <SDL3/SDL.h>
@@ -223,6 +226,9 @@ public:
     [[nodiscard]] bool scene_is_dirty(
         const SceneDocument& scene) const noexcept;
     void checkpoint_scene(const SceneDocument& scene);
+#ifdef VCR_EDITOR_WHITEBOX
+    [[nodiscard]] SceneNodeId place_white_box(SceneDocument& scene, const WhiteBoxTool& brush, glm::vec3 base);
+#endif
     [[nodiscard]] bool undo_scene(SceneDocument& scene);
     [[nodiscard]] bool redo_scene(SceneDocument& scene);
     [[nodiscard]] bool can_undo() const noexcept {
@@ -443,6 +449,9 @@ private:
     bool animation_gameplay_panel_open_ = true;
     bool ui_localization_panel_open_ = true;
     bool weather_panel_open_ = false;
+#ifdef VCR_EDITOR_WHITEBOX
+    WhiteBoxTool white_box_{};
+#endif
     bool weather_editing_ = false;
     bool sequencer_panel_open_ = true;
     bool navigation_ai_panel_open_ = true;

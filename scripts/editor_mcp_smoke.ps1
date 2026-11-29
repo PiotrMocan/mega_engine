@@ -146,6 +146,34 @@ try {
     } 3
     if ($before.isError) { throw "Unable to read editor state" }
 
+    if ("editor.white_box.place" -in $toolNames) {
+        $stairs = Send-McpMessage @{
+            jsonrpc = "2.0"; id = 2020; method = "tools/call"
+            params = @{ name = "editor.white_box.place"; arguments = @{
+                shape = "stairs"; base = @(3, 1, -4); size = @(2, 1, 3); steps = 4; rotation_degrees = 90
+            } }
+        } 2020
+        $placed = Send-McpMessage @{
+            jsonrpc = "2.0"; id = 2021; method = "tools/call"
+            params = @{ name = "editor.get_state"; arguments = @{} }
+        } 2021
+        if ($stairs.isError -or $stairs.structuredContent.node.kind -ne "folder" -or
+            $placed.structuredContent.node_count -ne $before.structuredContent.node_count + 5) {
+            throw "White Box placement must create a group and four steps"
+        }
+        $undo = Send-McpMessage @{
+            jsonrpc = "2.0"; id = 2022; method = "tools/call"
+            params = @{ name = "editor.history.undo"; arguments = @{} }
+        } 2022
+        $restored = Send-McpMessage @{
+            jsonrpc = "2.0"; id = 2023; method = "tools/call"
+            params = @{ name = "editor.get_state"; arguments = @{} }
+        } 2023
+        if ($undo.isError -or $restored.structuredContent.node_count -ne $before.structuredContent.node_count) {
+            throw "One undo must remove the complete White Box staircase"
+        }
+    }
+
     if (-not [string]::IsNullOrWhiteSpace($MaterialPath)) {
         $materialBefore = Send-McpMessage @{
             jsonrpc = "2.0"; id = 2010; method = "tools/call"

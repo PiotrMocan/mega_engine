@@ -13,7 +13,7 @@ function(vcr_configure_executable target editor_enabled)
 
     target_link_libraries(${target} PRIVATE
         vcr_engine
-        SDL3::SDL3-static
+        SDL3::SDL3
         volk::volk
         glm::glm
         nlohmann_json::nlohmann_json

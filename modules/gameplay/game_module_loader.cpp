@@ -281,7 +281,7 @@ bool LoadedGameModule::load(
         }
         error = "Project game module CRT/ABI mismatch in '" +
                 path_to_utf8_local(resolved_source) +
-                "' (Debug/Release CRT or STL layout mismatch with engine).";
+                "'. Rebuild the project module with the current engine SDK and matching build configuration.";
         return false;
     }
 

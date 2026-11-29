@@ -9,7 +9,7 @@
 #include "renderer.hpp"
 #include "runtime_assets.hpp"
 #include "scene_document.hpp"
-#include "skeletal_animation.hpp"
+#include "motion_matching.hpp"
 #include "studio_brush_preview.hpp"
 #include "studio_preview_worker.hpp"
 #include "render_gui.hpp"
@@ -219,13 +219,18 @@ public:
     }
 
     // Preview animation and lip-sync state controlled by studio panels
+    void draw_motion_matching_controls();
     void set_preview_clip(std::string_view clip_name) {
-        if (preview_clip_name_ != clip_name) {
+        if (preview_matching_ || preview_clip_name_ != clip_name) {
+            preview_matching_ = false;
             preview_clip_name_ = std::string(clip_name);
             preview_time_ = 0.0F;
         }
     }
     [[nodiscard]] const std::string& preview_clip() const noexcept {
+        if (preview_matching_ && motion_player_.clip_index < preview_clips_.size()) {
+            return preview_clips_[motion_player_.clip_index].name;
+        }
         return preview_clip_name_;
     }
     void set_preview_paused(bool paused) noexcept { preview_paused_ = paused; }
@@ -461,6 +466,10 @@ private:
     CharacterSurfacePicker preview_surface_;
     std::vector<AnimationClip> preview_clips_{};
     SkeletonPose preview_pose_{};
+    SkeletonPose motion_scratch_{};
+    MotionMatchingPlayer motion_player_{};
+    MotionIntent motion_intent_{};
+    bool preview_matching_ = false;
     bool package_dirty_ = false;
     std::uint64_t package_revision_ = 0;
     std::uint64_t ai_source_revision_ = 0; // Both revisions belong to the UI thread.

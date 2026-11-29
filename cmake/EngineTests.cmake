@@ -196,7 +196,7 @@ if(TARGET vulkan_project_manager)
         vcr_project_tests PRIVATE
         vcr_engine
         vcr_window_icon
-        SDL3::SDL3-static
+        SDL3::SDL3
         glm::glm
         nlohmann_json::nlohmann_json
         Threads::Threads
@@ -300,7 +300,7 @@ if(TARGET vulkan_cube)
         vcr_game_ui_localization_tests PRIVATE
         vcr_engine
         vcr_window_icon
-        SDL3::SDL3-static
+        SDL3::SDL3
         glm::glm
         nlohmann_json::nlohmann_json
         Threads::Threads

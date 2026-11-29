@@ -719,6 +719,55 @@ void test_scene_prefab_and_duplicate_persistence(
         "prefab instantiation restores AnimatorComponent and GameplayComponent");
 }
 
+void test_motion_matching() {
+    using namespace vcr;
+    const auto skeleton = make_synthetic_humanoid_skeleton();
+    std::array clips{make_idle_clip(skeleton), make_walk_clip(skeleton), make_wave_clip(skeleton)};
+    auto& walk = clips[1];
+    // Only mid-stride has the same left foot position and velocity as idle.
+    BoneAnimationTrack foot;
+    foot.bone_index = 5;
+    const auto bind = skeleton.bones[5].local_bind_translation;
+    const auto lifted = bind + glm::vec3(0.0F, 0.5F, 0.0F);
+    foot.translations = {{0.0F, lifted}, {0.4F, bind}, {0.6F, bind}, {1.0F, lifted}};
+    walk.tracks.push_back(foot);
+    expect(index_motion_clip(skeleton, clips[0]), "index stationary root trajectory");
+    expect(index_motion_clip(skeleton, walk), "index sampled root trajectory");
+    if (walk.motion_frames.empty()) return;
+    const auto& seam = walk.motion_frames.back().trajectory.back();
+    expect(glm::length(seam.displacement) > 0.90F && seam.facing.x > 0.20F,
+           "looping root trajectory continues through the end in local heading");
+
+    // Author the same walk as an in-place clip. Selection is independent of its name.
+    walk.name = "take_17";
+    walk.tracks.erase(walk.tracks.begin());
+    const MotionIntent moving{{0.0F, 2.0F}, 0.0F};
+    expect(index_motion_clip(skeleton, walk, moving), "index in-place locomotion");
+    MotionMatchingPlayer player{};
+    SkeletonPose pose{}, scratch{};
+    const auto step = [&](const MotionIntent& intent, float dt) {
+        return evaluate_motion_matching(skeleton, clips, intent, dt, true, player, scratch, pose);
+    };
+    expect(step({}, 0.0F) && player.clip_index == 0, "stationary intent selects idle");
+    for (int i = 0; i < 12 && player.clip_index == 0; ++i) (void)step(moving, 0.02F);
+    expect(player.clip_index == 1 && player.step_start_time >= 0.39F &&
+           player.step_start_time < 0.60F && player.outgoing_clip == 0,
+           "match enters walking mid-stride from the corresponding pose");
+    const float entry = player.time;
+    for (int i = 0; i < 20; ++i) (void)step(moving, 0.02F);
+    expect(player.outgoing_clip == SIZE_MAX && close_to(player.time, entry + 0.4F),
+           "steady intent advances through searches and completes crossfade");
+    const float paused = player.time;
+    (void)step({}, 0.0F);
+    expect(close_to(player.time, paused), "paused match holds its phase");
+    for (int i = 0; i < 20; ++i) (void)step({}, 0.02F);
+    expect(player.clip_index == 0, "stopping returns to idle");
+    expect(!index_motion_clip(skeleton, walk, moving, 5) && walk.motion_frames.empty(),
+           "database sample limit rejects oversized clips cleanly");
+    expect(!evaluate_motion_matching(skeleton, {}, moving, 0.02F, true, player, scratch, pose),
+           "empty database returns control to the fallback");
+}
+
 void test_animator_runtime_integration() {
     using namespace vcr;
     SceneDocument doc;
@@ -822,6 +871,38 @@ void test_animator_runtime_integration() {
     expect(
         !runtime.has_active_preview(hero) && !runtime.has_any_active_preview(),
         "clear_preview clears Edit-mode preview state");
+    anim.mode = AnimatorBlendMode::motion_matching;
+    anim.param_x = 2.0F;
+    expect(doc.set_animator(hero, anim), "select motion matching animator mode");
+    runtime.update(0.02F, doc, nullptr, nullptr, provider);
+    expect(rt->motion_player.clip_index == SIZE_MAX && rt->root_motion_delta_world.z > 0.0F,
+           "unindexed models play their primary clip");
+    expect(index_motion_clip(reg.skeleton, reg.clips[0]) &&
+           index_motion_clip(reg.skeleton, reg.clips[1]), "prepare model motion database");
+    runtime.update(0.02F, doc, nullptr, nullptr, provider);
+    expect(rt->motion_player.clip_index == 1 && close_to(rt->root_motion_delta_world.z, 0.04F),
+           "matched runtime applies only the played interval of root motion");
+    const auto events_before = runtime.event_log_count();
+    for (int i = 0; i < 10; ++i) runtime.update(0.09F, doc, nullptr, nullptr, provider);
+    expect(runtime.event_log_count() > events_before,
+           "matched runtime delivers clip events during playback");
+    std::vector<AnimatorSaveEntry> snapshot;
+    runtime.capture_save_entries(snapshot);
+    expect(snapshot.size() == 1 && snapshot[0].motion_clip == 1, "save captures matched clip");
+    const float saved_time = rt->current_time;
+    anim.playback_speed = 10.0F;
+    expect(doc.set_animator(hero, anim), "set fast motion playback");
+    const auto fast_events = runtime.event_log_count();
+    runtime.update(0.1F, doc, nullptr, nullptr, provider);
+    expect(close_to(rt->root_motion_delta_world.z, 2.0F) && runtime.event_log_count() == fast_events + 2,
+           "one complete matched loop applies root travel and both events");
+    anim.playback_speed = 1.0F;
+    expect(doc.set_animator(hero, anim), "restore normal playback");
+    runtime.update(0.1F, doc, nullptr, nullptr, provider);
+    runtime.restore_save_entries(doc, snapshot);
+    runtime.update(0.0F, doc, nullptr, nullptr, provider);
+    expect(rt->motion_player.clip_index == 1 && close_to(rt->current_time, saved_time),
+           "restore resumes the saved motion phase");
     reg.pose_removed = false;
     expect(doc.remove_animator(hero), "removed hero AnimatorComponent");
     runtime.update(0.016F, doc, nullptr, nullptr, provider, nullptr, {}, true, nullptr);
@@ -1056,6 +1137,7 @@ int main() {
     test_cooked_binary_io(temp_dir);
     test_skeletal_math_blending_fsm_and_ik();
     test_scene_prefab_and_duplicate_persistence(temp_dir);
+    test_motion_matching();
     test_animator_runtime_integration();
     test_gameplay_world_and_save_load(temp_dir);
 

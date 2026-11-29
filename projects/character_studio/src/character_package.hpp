@@ -284,6 +284,7 @@ struct VoiceProfileSpec {
 };
 
 struct ActingMotionSpec {
+    bool motion_matching = false;
     float walk_speed_mps = 1.85F;
     float run_speed_mps = 4.90F;
     float idle_breath_amplitude = 1.0F;

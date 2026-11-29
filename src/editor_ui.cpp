@@ -943,7 +943,7 @@ inline constexpr std::uintmax_t maximum_material_file_bytes =
             }
             const auto model = parse_material_model(
                 pbr["model"].get_ref<const std::string&>());
-            if (!model) {
+            if (!model || *model == MaterialModel::prototype_grid) {
                 error = "Material model must be standard, unlit or subsurface.";
                 return false;
             }
@@ -2392,6 +2392,9 @@ void EditorUi::begin_frame(
     build_toolbar(scene, renderer, camera);
     build_hierarchy(scene);
     build_inspector(scene, renderer, camera);
+#ifdef VCR_EDITOR_WHITEBOX
+    white_box_.draw_panel(play_state_ == EditorPlayState::edit && !sequencer_preview_active());
+#endif
     build_viewport(scene, renderer, camera, now);
     build_assets(scene, renderer);
     build_landscape(scene, renderer, camera);
@@ -2667,6 +2670,13 @@ void EditorUi::build_main_menu(
         auto prepare_scene_edit = [&]() {
             stop_sequencer_preview(scene, &renderer, &camera);
         };
+#ifdef VCR_EDITOR_WHITEBOX
+        if (ImGui::MenuItem("White Box...", nullptr, &white_box_.open, play_state_ == EditorPlayState::edit)) {
+            white_box_.cancel();
+            if (white_box_.open) prepare_scene_edit();
+        }
+        ImGui::Separator();
+#endif
         const SceneNodeId parent =
             scene.valid(selected_node_)
             ? selected_node_
@@ -3505,7 +3515,7 @@ void EditorUi::build_inspector(
             if (ImGui::BeginCombo("##MaterialModel", to_token(node.material.model).data())) {
                 for (const auto model : {
                          MaterialModel::standard, MaterialModel::unlit,
-                         MaterialModel::subsurface}) {
+                         MaterialModel::subsurface, MaterialModel::prototype_grid}) {
                     if (ImGui::Selectable(to_token(model).data(), node.material.model == model)) {
                         changed |= node.material.model != model;
                         node.material.model = model;
@@ -4387,11 +4397,12 @@ void EditorUi::build_inspector(
             bool remove_anim_requested = false;
             if (ui_kit_.begin_property_grid("AnimatorProperties")) {
                 ui_kit_.property_row("Blend mode");
-                constexpr std::array<AnimatorBlendMode, 4U> kModes{
+                constexpr std::array<AnimatorBlendMode, 5U> kModes{
                     AnimatorBlendMode::single_clip,
                     AnimatorBlendMode::blend_space_1d,
                     AnimatorBlendMode::blend_space_2d,
                     AnimatorBlendMode::state_machine,
+                    AnimatorBlendMode::motion_matching,
                 };
                 const auto mode_label =
                     [](const AnimatorBlendMode m) -> const char* {
@@ -4403,6 +4414,8 @@ void EditorUi::build_inspector(
                         return "Blend Space 2D";
                     case AnimatorBlendMode::state_machine:
                         return "State Machine";
+                    case AnimatorBlendMode::motion_matching:
+                        return "Motion Matching";
                     }
                     return "Single Clip";
                 };
@@ -4469,7 +4482,8 @@ void EditorUi::build_inspector(
                     10.0F,
                     "%.2fx");
 
-                ui_kit_.property_row("Blend X / Y");
+                ui_kit_.property_row(edited_anim.mode == AnimatorBlendMode::motion_matching
+                    ? "Forward m/s / Turn rad/s" : "Blend X / Y");
                 anim_changed |= ImGui::DragFloat2(
                     "##AnimatorBlendParams",
                     &edited_anim.param_x,
@@ -6774,6 +6788,19 @@ void draw_navigation_and_ai_debug(
 
 } // namespace
 
+#ifdef VCR_EDITOR_WHITEBOX
+SceneNodeId EditorUi::place_white_box(SceneDocument& scene, const WhiteBoxTool& brush, glm::vec3 base) {
+    if (play_state_ != EditorPlayState::edit || sequencer_preview_active()) return {};
+    SceneDocument before(scene);
+    const auto root = brush.create(scene, base);
+    if (root) {
+        push_undo_snapshot(std::move(before));
+        static_cast<void>(select_node(scene, root));
+    }
+    return root;
+}
+#endif
+
 void EditorUi::build_viewport(
     SceneDocument& scene,
     Renderer& renderer,
@@ -6797,11 +6824,16 @@ void EditorUi::build_viewport(
     const bool viewport_shortcuts =
         editable && viewport_focused_ && !io.WantTextInput &&
         !ImGui::IsMouseDown(ImGuiMouseButton_Right);
+#ifdef VCR_EDITOR_WHITEBOX
+    const bool placing_piece = editable && white_box_.placing();
+#else
+    constexpr bool placing_piece = false;
+#endif
     if (focus_selection_requested_) {
         static_cast<void>(focus_selection(scene, renderer, camera));
         focus_selection_requested_ = false;
     }
-    if (viewport_shortcuts) {
+    if (viewport_shortcuts && !placing_piece) {
         if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_W, false)) {
             gizmo_operation_ = EditorGizmoOperation::translate;
         }
@@ -6974,7 +7006,7 @@ void EditorUi::build_viewport(
             image_minimum.x + 10.0F,
             image_maximum.y - 34.0F),
         play_state_ == EditorPlayState::edit
-            ? "LMB SELECT  /  RMB + WASD  /  F FOCUS"
+            ? (placing_piece ? "LMB PLACE  /  ESC FINISH" : "LMB SELECT  /  RMB + WASD  /  F FOCUS")
             : game_mouse_window_id_ != 0U
             ? "WASD MOVE  /  SHIFT RUN  /  SPACE JUMP  /  ESC RELEASE"
             : "LMB CAPTURE MOUSE  /  WASD MOVE  /  SPACE JUMP",
@@ -7188,7 +7220,7 @@ void EditorUi::build_viewport(
 
     bool gizmo_over = false;
     bool gizmo_using = false;
-    if (editable && !sequencer_preview_active() && scene.valid(selected_node_)) {
+    if (editable && !placing_piece && !sequencer_preview_active() && scene.valid(selected_node_)) {
         if (auto world = scene_world_matrix(scene, selected_node_)) {
             ImGuizmo::SetDrawlist(ImGui::GetWindowDrawList());
             ImGuizmo::SetRect(
@@ -7266,7 +7298,21 @@ void EditorUi::build_viewport(
         gizmo_edit_snapshot_.reset();
     }
 
-    if (viewport_clicked && editable && !gizmo_over && !gizmo_using) {
+#ifdef VCR_EDITOR_WHITEBOX
+    if (placing_piece && viewport_hovered_now && !ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+        const auto ray = viewport_ray(io.MousePos, image_minimum, image_maximum, camera, viewport_fov);
+        if (ray) {
+            const auto base = white_box_.placement(ray->origin, ray->direction, camera_far);
+            if (base) {
+                white_box_.preview(*base, projection * view, image_minimum, image_maximum);
+                if (viewport_clicked && !place_white_box(scene, white_box_, *base)) {
+                    asset_error_ = "White Box could not allocate the requested scene nodes.";
+                }
+            }
+        }
+    }
+#endif
+    if (viewport_clicked && editable && !placing_piece && !gizmo_over && !gizmo_using) {
         const auto ray = viewport_ray(
             io.MousePos, image_minimum, image_maximum, camera, viewport_fov);
         if (ray) {

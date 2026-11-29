@@ -29,12 +29,6 @@ add_custom_target(vcr_runtime_assets
 )
 if(VCR_HAS_FSR3)
     add_dependencies(vcr_runtime_assets vcr_fidelityfx_runtime)
-    add_custom_command(TARGET vcr_runtime_assets POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "${VCR_FFX_RUNTIME_DLL}"
-                "${VCR_RUNTIME_OUTPUT_DIRECTORY}/amd_fidelityfx_vk.dll"
-        COMMENT "Copying the source-built FidelityFX Vulkan runtime"
-    )
 endif()
 
 file(GLOB shader_files CONFIGURE_DEPENDS RELATIVE "${VCR_ENGINE_SOURCE}/shaders/spv" "${VCR_ENGINE_SOURCE}/shaders/spv/*.spv")

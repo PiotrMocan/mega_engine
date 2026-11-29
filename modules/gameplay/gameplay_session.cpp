@@ -9,6 +9,7 @@
 #include <cstdio>
 
 #include <glm/geometric.hpp>
+#include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_access.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/trigonometric.hpp>
@@ -1015,7 +1016,16 @@ bool GameplaySession::update_internal(
             character_.reset(
                 animated_player_.world_position(),
                 animated_player_.world_yaw_radians());
-            if (scene.animator(player_node_)) {
+            const auto state = animated_player_.locomotion_state();
+            const bool match_ground_motion = player_anim_scratch_.mode == AnimatorBlendMode::motion_matching &&
+                (state == CharacterLocomotionState::idle || state == CharacterLocomotionState::walk ||
+                 state == CharacterLocomotionState::run || state == CharacterLocomotionState::turn_left ||
+                 state == CharacterLocomotionState::turn_right);
+            if (scene.has_animator(player_node_) && match_ground_motion) {
+                if (animator_runtime_.has_active_preview(player_node_)) animator_runtime_.clear_preview(player_node_);
+                animator_runtime_.set_param_override(player_node_, animated_player_.planar_speed(),
+                                                     animated_player_.turn_rate_rad_s());
+            } else if (scene.has_animator(player_node_)) {
                 animator_runtime_.set_preview(
                     player_node_,
                     player_anim_scratch_.clip_name_view(),
@@ -1025,11 +1035,20 @@ bool GameplaySession::update_internal(
             }
         }
     } else if (player_node_) {
+        const glm::vec3 before = character_.position();
+        const float heading = character_.facing_yaw();
         character_.update(
             ctx.input.character,
             cam_forward,
             dt,
             collision_world_);
+        if (const auto anim = scene.animator(player_node_); dt > 0.0F && anim &&
+            anim->get().mode == AnimatorBlendMode::motion_matching) {
+            const glm::vec3 travel = character_.position() - before;
+            const float turn = std::remainder(character_.facing_yaw() - heading, glm::two_pi<float>());
+            animator_runtime_.set_param_override(player_node_, glm::length(glm::vec2(travel.x, travel.z)) / dt,
+                                                 turn / dt);
+        }
     }
 
     if (extensions_.on_movement_physics != nullptr) {

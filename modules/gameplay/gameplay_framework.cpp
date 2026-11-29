@@ -349,6 +349,7 @@ void apply_root_motion_step(
     const AnimationClip& clip,
     const float prev_time,
     const float curr_time,
+    bool looping,
     const glm::mat4& node_world) noexcept {
     rt.root_motion_delta_world = glm::vec3(0.0F);
     rt.root_motion_yaw_delta = 0.0F;
@@ -369,7 +370,7 @@ void apply_root_motion_step(
         clip,
         prev_time,
         curr_time,
-        comp.looping,
+        looping,
         true,
         false,
         rt.base_pose);
@@ -389,6 +390,38 @@ void apply_root_motion_step(
     if (std::isfinite(local_rm.local_yaw_delta_radians)) {
         rt.root_motion_yaw_delta = local_rm.local_yaw_delta_radians;
     }
+}
+
+void apply_matched_interval(
+    AnimatorNodeRuntime& rt, const AnimatorComponent& comp, const CookedSkeletonAsset& skeleton,
+    const AnimationClip& clip, float step_dt, bool looping, const glm::mat4& world,
+    std::span<const AnimationEventDef*> events, std::size_t& fired_count) noexcept {
+    const auto& player = rt.motion_player;
+    const bool reverse = step_dt < 0.0F;
+    float start = reverse ? player.time : player.step_start_time;
+    float remaining = looping ? std::abs(step_dt) : std::abs(player.time - player.step_start_time);
+    glm::vec3 translation{0.0F};
+    float yaw = 0.0F;
+    // At high playback rates a tick can traverse an entire short clip.
+    // Split only at loop seams. A search jump precedes the first interval.
+    while (remaining > 0.0F) {
+        const float length = std::min(remaining, clip.duration_seconds - start);
+        const float end = start + length;
+        if (comp.root_motion_enabled) {
+            apply_root_motion_step(rt, comp, skeleton, clip, start, end, false, world);
+            translation += rt.root_motion_delta_world;
+            yaw += rt.root_motion_yaw_delta;
+        }
+        if (!reverse && fired_count < events.size()) {
+            std::size_t count = 0;
+            collect_fired_animation_events(clip, start, end, false, events.subspan(fired_count), count);
+            fired_count += count;
+        }
+        remaining -= length;
+        start = 0.0F;
+    }
+    rt.root_motion_delta_world = reverse ? -translation : translation;
+    rt.root_motion_yaw_delta = reverse ? -yaw : yaw;
 }
 
 void behavior_patrol_start(GameplayBehaviorContext& ctx) {
@@ -972,6 +1005,7 @@ AnimatorNodeRuntime& AnimatorRuntimeSystem::get_or_create_runtime(
         if (!asset_path.empty() && existing->asset_path != asset_path) {
             const bool had_previous_asset = !existing->asset_path.empty();
             existing->asset_path.assign(asset_path);
+            existing->motion_player = {};
             existing->fsm_initialized = false;
             existing->ik_bones_cached = false;
             existing->active_hitbox = false;
@@ -1029,6 +1063,7 @@ void AnimatorRuntimeSystem::set_preview(
         return;
     }
     AnimatorNodeRuntime& rt = get_or_create_runtime(id, SceneUuid{}, {});
+    rt.motion_player = {};
     rt.preview_override = true;
     rt.preview_clip_name.assign(clip_name);
     rt.preview_playing = playing;
@@ -1264,6 +1299,23 @@ void AnimatorRuntimeSystem::update(
             const float step_dt =
                 comp.playing ? dt * comp.playback_speed : 0.0F;
             switch (comp.mode) {
+            case AnimatorBlendMode::motion_matching: {
+                if (rt.cached_mode != comp.mode) rt.motion_player = {};
+                if (evaluate_motion_matching(*skeleton, clips, {{0.0F, eff_x}, eff_y},
+                        step_dt, comp.looping, rt.motion_player, scratch_a_, rt.base_pose)) {
+                    const auto& player = rt.motion_player;
+                    const auto& clip = clips[player.clip_index];
+                    const bool loop = comp.looping && clip.looping;
+                    rt.current_time = player.time;
+                    rt.last_clip_duration = clip.duration_seconds;
+                    rt.normalized_phase = player.time / clip.duration_seconds;
+                    apply_matched_interval(rt, comp, *skeleton, clip, step_dt, loop, node_world,
+                                           fired_events_scratch_, fired_count);
+                    break;
+                }
+                // Models authored before motion metadata use their primary clip.
+                [[fallthrough]];
+            }
             case AnimatorBlendMode::single_clip: {
                 const std::uint32_t clip_idx =
                     resolve_clip_index(clips, comp.clip_name_view());
@@ -1281,7 +1333,7 @@ void AnimatorRuntimeSystem::update(
                 sample_animation_clip(
                     *skeleton, clip, rt.current_time, comp.looping, rt.base_pose);
                 apply_root_motion_step(
-                    rt, comp, *skeleton, clip, prev_t, rt.current_time, node_world);
+                    rt, comp, *skeleton, clip, prev_t, rt.current_time, comp.looping, node_world);
                 if (step_dt > 0.0F) {
                     collect_fired_animation_events(
                         clip,
@@ -1790,6 +1842,9 @@ void AnimatorRuntimeSystem::capture_save_entries(
             .playing = true,
             .fsm_state = rt.fsm_instance.current_state,
             .fsm_time = rt.fsm_instance.state_time,
+            .motion_clip = rt.cached_mode == AnimatorBlendMode::motion_matching &&
+                    rt.motion_player.clip_index <= INT32_MAX
+                ? static_cast<std::int32_t>(rt.motion_player.clip_index) : -1,
         });
     }
 }
@@ -1813,6 +1868,13 @@ void AnimatorRuntimeSystem::restore_save_entries(
             get_or_create_runtime(id, e.node_uuid, node_opt->get().asset_path);
         rt.current_time = std::max(0.0F, e.current_time);
         rt.normalized_phase = std::clamp(e.normalized_phase, 0.0F, 1.0F);
+        rt.motion_player = {};
+        if (scene.animator(id)->get().mode == AnimatorBlendMode::motion_matching && e.motion_clip >= 0) {
+            rt.cached_mode = AnimatorBlendMode::motion_matching;
+            rt.motion_player.clip_index = static_cast<std::size_t>(e.motion_clip);
+            rt.motion_player.time = rt.current_time;
+            rt.dirty = true;
+        }
         rt.fsm_instance.current_state = e.fsm_state;
         rt.fsm_instance.state_time = std::max(0.0F, e.fsm_time);
     }
@@ -2685,6 +2747,7 @@ bool save_game_state_file(
                 {"fsm_state", a.fsm_state},
                 {"fsm_time", a.fsm_time},
             });
+            if (a.motion_clip >= 0) anims_json.back()["motion_clip"] = a.motion_clip;
         }
         root["animators"] = std::move(anims_json);
 
@@ -3018,6 +3081,10 @@ bool load_game_state_file(
                 }
                 if (const auto ft = read_finite_float(aj, "fsm_time")) {
                     sa.fsm_time = std::max(0.0F, *ft);
+                }
+                if (aj.contains("motion_clip") && aj["motion_clip"].is_number_unsigned()) {
+                    const auto index = aj["motion_clip"].get<std::uint64_t>();
+                    if (index <= INT32_MAX) sa.motion_clip = static_cast<std::int32_t>(index);
                 }
                 out_snapshot.animators.push_back(sa);
             }

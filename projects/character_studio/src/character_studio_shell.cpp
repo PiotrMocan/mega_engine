@@ -579,7 +579,7 @@ bool CharacterStudioShell::parse_cli_args(
             arg == "--beard" || arg == "--no-beard" ||
             arg == "--studio-underwear" || arg == "--no-studio-underwear" ||
             arg == "--hood" || arg == "--no-hood" ||
-            arg == "--closeup" ||
+            arg == "--closeup" || arg == "--motion-matching" ||
             arg == "--occlude-body" || arg == "--no-occlude-body" ||
             arg == "--rig-overlay") {
             out_args.options[std::string(arg.substr(2U))] = "true";
@@ -864,6 +864,11 @@ int CharacterStudioShell::run(
                     preview_mesh().skeleton, effective_facial, preview_pose_);
                 recompute_skeleton_pose_matrices(
                     preview_mesh().skeleton, preview_pose_);
+            } else if (preview_matching_ && evaluate_motion_matching(
+                    preview_mesh().skeleton, preview_clips_, motion_intent_,
+                    preview_paused_ ? 0.0F : dt_seconds, true,
+                    motion_player_, motion_scratch_, preview_pose_)) {
+                apply_facial_preview_pose(preview_mesh().skeleton, effective_facial, preview_pose_);
             } else {
                 evaluate_character_preview_pose(
                     preview_mesh().skeleton,
@@ -1115,6 +1120,15 @@ void CharacterStudioShell::initialize_gui(
             set_preview_paused(true);
         }
     }
+    if (args.has_flag("motion-matching")) {
+        preview_matching_ = true;
+        if (const auto speed = args.find_option("motion-speed")) {
+            motion_intent_.local_velocity.y = parse_finite_float(*speed).value_or(0.0F);
+        }
+        if (const auto turn = args.find_option("motion-turn")) {
+            motion_intent_.yaw_rate = parse_finite_float(*turn).value_or(0.0F);
+        }
+    }
     bool camera_adjusted = false;
     if (const auto target_y_opt = args.find_option("camera-target-y")) {
         if (const auto ty = parse_finite_float(*target_y_opt)) {
@@ -1318,6 +1332,7 @@ void CharacterStudioShell::install_preview(BakedPreview&& preview) {
     preview_surface_ = std::move(preview.surface);
     displayed_surface_valid_ = false;
     preview_clips_ = std::move(preview.geometry.clips);
+    motion_player_ = {};
     set_bind_pose(preview_mesh().skeleton, preview_pose_);
     if (frame_loaded_character_) {
         if (active_workspace_ == CharacterStudioWorkspace::anatomy_groom) focus_camera_face();
@@ -1331,6 +1346,21 @@ void CharacterStudioShell::install_preview(BakedPreview&& preview) {
         update_orbit_camera();
     }
     preview_height_meters_ = package_.body.height_meters;
+}
+
+void CharacterStudioShell::draw_motion_matching_controls() {
+    if (ImGui::Checkbox("Preview motion matching", &preview_matching_)) {
+        motion_player_ = {};
+        if (preview_matching_) bind_pose_override_ = false;
+    }
+    if (!preview_matching_) return;
+    ImGui::SliderFloat("Forward speed", &motion_intent_.local_velocity.y, 0.0F,
+                       package_.acting.run_speed_mps, "%.2f m/s");
+    ImGui::SliderFloat("Turn rate", &motion_intent_.yaw_rate, -3.14F, 3.14F, "%.2f rad/s");
+    if (motion_player_.clip_index < preview_clips_.size()) {
+        ImGui::Text("Matched %s   %.2f s", preview_clips_[motion_player_.clip_index].name.c_str(),
+                    motion_player_.time);
+    }
 }
 
 void CharacterStudioShell::update_orbit_camera() noexcept {
@@ -1799,7 +1829,7 @@ bool CharacterStudioShell::render_gui_frame(
     ImGui::Checkbox("Bind Pose", &bind_pose_override_);
     ImGui::SameLine();
     ImGui::SetNextItemWidth(125.0F);
-    if (ImGui::BeginCombo("##SharedClipCombo", preview_clip_name_.c_str())) {
+    if (ImGui::BeginCombo("##SharedClipCombo", preview_matching_ ? "Motion Matching" : preview_clip_name_.c_str())) {
         for (const AnimationClip& clip : preview_clips_) {
             const bool sel = (clip.name == preview_clip_name_);
             if (ImGui::Selectable(clip.name.c_str(), sel)) {
@@ -1810,6 +1840,7 @@ bool CharacterStudioShell::render_gui_frame(
     }
     ImGui::SameLine();
     if (ImGui::SmallButton("Reset")) {
+        motion_player_ = {};
         preview_time_ = 0.0F;
     }
     ImGui::SameLine();

@@ -2,6 +2,11 @@
 # FILES are relative to bin and packaged under engine/. LIBRARIES travel beside the executable.
 function(vcr_render_manifest provider)
     cmake_parse_arguments(PAYLOAD "" "" "FILES;LIBRARIES" ${ARGN})
+    if(TARGET SDL3-shared)
+        add_dependencies(vcr_runtime_assets SDL3-shared)
+        list(APPEND PAYLOAD_LIBRARIES "$<TARGET_FILE_NAME:SDL3-shared>")
+        list(REMOVE_DUPLICATES PAYLOAD_LIBRARIES)
+    endif()
     set(json "{}")
     string(JSON json SET "${json}" version 1)
     string(JSON json SET "${json}" provider "\"${provider}\"")

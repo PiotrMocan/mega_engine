@@ -2156,6 +2156,7 @@ void Application::execute_mcp_command(const McpCommand& command) {
     case McpCommandType::editor_get_material:
     case McpCommandType::editor_set_material_tessellation:
     case McpCommandType::editor_create_flat_ground:
+    case McpCommandType::editor_place_white_box:
     case McpCommandType::editor_find_by_uuid:
     case McpCommandType::editor_set_collider:
     case McpCommandType::editor_remove_collider:

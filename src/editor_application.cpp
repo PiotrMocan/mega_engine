@@ -1602,6 +1602,7 @@ namespace {
     case McpCommandType::editor_reparent_node:
     case McpCommandType::editor_duplicate_node:
     case McpCommandType::editor_create_flat_ground:
+    case McpCommandType::editor_place_white_box:
     case McpCommandType::editor_scatter_model:
         return true;
     default:
@@ -3638,6 +3639,39 @@ void EditorApplication::execute_mcp_command(
             });
         return;
     }
+#ifdef VCR_EDITOR_WHITEBOX
+    case McpCommandType::editor_place_white_box: {
+        if (ui_.play_state() != EditorPlayState::edit) {
+            fail("White Box placement requires Edit mode.");
+            return;
+        }
+        std::string error;
+        const WhiteBoxOptions options{
+            .shape = command.name.data(),
+            .size = (command.edit_mask & McpCommand::edit_scale) ? std::optional{command.transform.scale} : std::nullopt,
+            .tint = (command.edit_mask & McpCommand::edit_base_color)
+                ? std::optional{glm::vec3(command.material.base_color)} : std::nullopt,
+            .rotation_degrees = static_cast<int>(command.value),
+            .steps = static_cast<int>(command.count),
+        };
+        const auto brush = WhiteBoxTool::from_preset(options, error);
+        if (!brush) {
+            fail(std::move(error));
+            return;
+        }
+        const auto root = ui_.place_white_box(scene_, *brush, command.transform.translation);
+        if (!root) {
+            fail("White Box could not allocate the requested scene nodes.");
+            return;
+        }
+        succeed("White Box piece placed", Json{{"node", scene_node_json(scene_, root)}});
+        return;
+    }
+#else
+    case McpCommandType::editor_place_white_box:
+        fail("The White Box editor plugin is disabled.");
+        return;
+#endif
     case McpCommandType::editor_create_flat_ground: {
         if (ui_.play_state() != EditorPlayState::edit || !valid_parent()) {
             fail("scene editing is locked or parent handle is invalid");

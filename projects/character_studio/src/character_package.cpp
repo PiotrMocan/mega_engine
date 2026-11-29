@@ -8,6 +8,7 @@
 #include "game_ui_runtime.hpp"
 #include "job_system.hpp"
 #include "localization.hpp"
+#include "motion_matching.hpp"
 #include "png_encoder.hpp"
 #include "prefab_io.hpp"
 #include "runtime_assets.hpp"
@@ -2312,10 +2313,11 @@ bool load_character_package_file(
         const Json& a = doc["acting"];
         pkg.extra_acting_json = extract_unknown_keys_json(
             a,
-            {"walk_speed_mps", "run_speed_mps", "idle_breath_amplitude",
+            {"motion_matching", "walk_speed_mps", "run_speed_mps", "idle_breath_amplitude",
              "stride_energy", "arm_swing", "blink_interval_seconds",
              "temperament", "default_idle_clip", "default_smile",
              "default_brow_raise", "default_frown"});
+        pkg.acting.motion_matching = a.value("motion_matching", false);
         pkg.acting.walk_speed_mps = a.value("walk_speed_mps", pkg.acting.walk_speed_mps);
         pkg.acting.run_speed_mps = a.value("run_speed_mps", pkg.acting.run_speed_mps);
         pkg.acting.idle_breath_amplitude = a.value("idle_breath_amplitude", pkg.acting.idle_breath_amplitude);
@@ -2483,6 +2485,7 @@ bool save_character_package_file(
     }
 
     Json acting_json{
+        {"motion_matching", p.acting.motion_matching},
         {"walk_speed_mps", p.acting.walk_speed_mps},
         {"run_speed_mps", p.acting.run_speed_mps},
         {"idle_breath_amplitude", p.acting.idle_breath_amplitude},
@@ -5673,6 +5676,19 @@ template <typename EvalFn>
 
 } // namespace
 
+// The generated locomotion cycles are in place. Their trajectory is authored
+// in metres/second and radians/second, alongside the character's gait settings.
+static std::optional<MotionIntent> character_motion_intent(
+    const ActingMotionSpec& acting, std::string_view name) noexcept {
+    MotionIntent intent{};
+    if (name == "walk") intent.local_velocity.y = acting.walk_speed_mps;
+    else if (name == "run") intent.local_velocity.y = acting.run_speed_mps;
+    else if (name == "turn_left") intent.yaw_rate = -glm::half_pi<float>();
+    else if (name == "turn_right") intent.yaw_rate = glm::half_pi<float>();
+    else if (name != "idle") return std::nullopt;
+    return intent;
+}
+
 std::vector<AnimationClip> generate_character_animation_clips(
     const CharacterPackage& input_pkg,
     const CookedSkeletonAsset& skeleton) {
@@ -7010,11 +7026,16 @@ static bool cook_character_package(
             return false;
         }
         ++report.cooked_file_count;
-        anims_array.push_back(Json{
+        Json anim_entry{
             {"name", clip.name},
             {"path", anim_rel},
             {"duration_seconds", clip.duration_seconds},
-        });
+        };
+        if (const auto intent = character_motion_intent(pkg.acting, clip.name)) {
+            anim_entry["motion_matching"] = {
+                {"forward_mps", intent->local_velocity.y}, {"yaw_rad_s", intent->yaw_rate}};
+        }
+        anims_array.push_back(std::move(anim_entry));
         report.animation_clips_relative.push_back(
             std::filesystem::path("characters") / slug / anim_rel);
     }
@@ -7190,7 +7211,8 @@ static bool cook_character_package(
             static_cast<void>(doc.set_collider(root, col));
 
             AnimatorComponent anim{};
-            anim.mode = AnimatorBlendMode::single_clip;
+            anim.mode = pkg.acting.motion_matching ? AnimatorBlendMode::motion_matching
+                                                  : AnimatorBlendMode::single_clip;
             static_cast<void>(anim.set_clip_name(pkg.acting.default_idle_clip));
             anim.looping = true;
             anim.playing = true;
@@ -7248,7 +7270,14 @@ static bool cook_character_package(
     }
     if (!publication.commit(entries, error)) return false;
     out_report = std::move(report);
-    if (preview) preview->get() = {std::move(mesh), std::move(clips)};
+    if (preview) {
+        for (AnimationClip& clip : clips) {
+            if (const auto intent = character_motion_intent(pkg.acting, clip.name)) {
+                (void)index_motion_clip(mesh.skeleton, clip, intent);
+            }
+        }
+        preview->get() = {std::move(mesh), std::move(clips)};
+    }
     return true;
 }
 

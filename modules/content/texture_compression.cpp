@@ -16,9 +16,7 @@
 #define BCDEC_BC4BC5_PRECISE
 #define BCDEC_STATIC
 #include <bcdec.h>
-#include <bc7decomp.h>
 #include <bc7enc.h>
-#include <rgbcx.h>
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
@@ -31,12 +29,54 @@ constexpr std::array<std::uint8_t, 8U> vcrtex_magic = {
 constexpr std::uint32_t vcrtex_format_bc7 = 1U;
 constexpr std::uint32_t vcrtex_format_bc4 = 2U;
 
-void ensure_bc_tables_initialized() {
-    static std::once_flag initialized;
-    std::call_once(initialized, []() {
-        bc7enc_compress_block_init();
-        rgbcx::init(rgbcx::bc1_approx_mode::cBC1Ideal);
-    });
+struct RgbaPixel {
+    std::uint8_t r, g, b, a;
+};
+static_assert(sizeof(RgbaPixel) == 4U);
+
+void encode_bc4(std::span<const std::uint8_t, 64> rgba, std::span<std::uint8_t, 8> dst) noexcept {
+    unsigned low = 255U;
+    unsigned high = 0U;
+    for (std::size_t i = 0; i < rgba.size(); i += 4U) {
+        low = std::min<unsigned>(low, rgba[i]);
+        high = std::max<unsigned>(high, rgba[i]);
+    }
+    dst[0] = static_cast<std::uint8_t>(high);
+    dst[1] = static_cast<std::uint8_t>(low);
+    std::uint64_t selectors = 0;
+    if (high != low) {
+        constexpr std::array<unsigned, 8> codes{1, 7, 6, 5, 4, 3, 2, 0};
+        const unsigned range = high - low;
+        for (std::size_t i = 0; i < 16; ++i) {
+            // Nearest palette level, including the legacy encoder's integer bias.
+            const unsigned scaled = 14U * (rgba[i * 4U] - low) + 4U;
+            const unsigned level = std::min(7U, (scaled + range) / (2U * range));
+            selectors |= static_cast<std::uint64_t>(codes.at(level)) << (3U * i);
+        }
+    }
+    for (std::size_t i = 0; i < 6; ++i) {
+        dst[2U + i] = static_cast<std::uint8_t>(selectors >> (8U * i));
+    }
+}
+
+void decode_bc4(std::span<const std::uint8_t, 8> src, std::array<RgbaPixel, 16>& pixels) noexcept {
+    // Existing cooked assets use truncating UNORM interpolation. bcdec's precise
+    // path rounds these values and is still needed for signed BC4/BC5.
+    std::array<unsigned, 8> palette{src[0], src[1], 0, 0, 0, 0, 0, 255};
+    const unsigned steps = src[0] > src[1] ? 7U : 5U;
+    for (std::size_t i = 1; i < steps; ++i) {
+        const auto weight = static_cast<unsigned>(i);
+        palette.at(i + 1) = ((steps - weight) * src[0] + weight * src[1]) / steps;
+    }
+    std::uint64_t selectors = 0;
+    for (std::size_t i = 0; i < 6; ++i) {
+        selectors |= static_cast<std::uint64_t>(src[2U + i]) << (8U * i);
+    }
+    for (auto& pixel : pixels) {
+        const auto value = static_cast<std::uint8_t>(palette.at(selectors & 7U));
+        pixel = {value, value, value, 255};
+        selectors >>= 3U;
+    }
 }
 
 [[nodiscard]] bool checked_add_u64(
@@ -254,6 +294,8 @@ void encode_bc_mip_level(
 
     bc7enc_compress_block_params bc7_params{};
     if (format == CookedTexturePixelFormat::bc7_unorm) {
+        static std::once_flag initialized;
+        std::call_once(initialized, bc7enc_compress_block_init);
         bc7enc_compress_block_params_init(&bc7_params);
         bc7_params.m_uber_level = 0U;
         bc7_params.m_max_partitions = 16U;
@@ -281,7 +323,7 @@ void encode_bc_mip_level(
             if (format == CookedTexturePixelFormat::bc7_unorm) {
                 bc7enc_compress_block(block_dst, block_pixels.data(), &bc7_params);
             } else {
-                rgbcx::encode_bc4(block_dst, block_pixels.data(), 4U);
+                encode_bc4(block_pixels, std::span<std::uint8_t, 8>{block_dst, 8});
             }
         }
     }
@@ -565,8 +607,6 @@ bool cook_texture_to_vcrtex(
         return false;
     }
 
-    ensure_bc_tables_initialized();
-
     const std::uint32_t mip_levels = compute_full_mip_levels(rgba8_mip0.width, rgba8_mip0.height);
     std::vector<std::size_t> mip_offsets;
     std::uint64_t payload_bytes = 0U;
@@ -730,8 +770,6 @@ bool decode_bc_mip0_to_rgba8(
         return true;
     }
 
-    ensure_bc_tables_initialized();
-
     const std::uint32_t blocks_x = (texture.width + 3U) / 4U;
     const std::uint32_t blocks_y = (texture.height + 3U) / 4U;
     const std::uint64_t block_bytes = texture_block_byte_size(texture.pixel_format);
@@ -750,31 +788,31 @@ bool decode_bc_mip0_to_rgba8(
     }
 
     out_rgba8.resize(static_cast<std::size_t>(rgba_bytes));
-    std::array<bc7decomp::color_rgba, 16U> bc7_pixels{};
-    std::array<std::uint8_t, 64U> bc4_pixels{};
+    std::array<RgbaPixel, 16> decoded_pixels{};
 
     for (std::uint32_t by = 0U; by < blocks_y; ++by) {
         for (std::uint32_t bx = 0U; bx < blocks_x; ++bx) {
             const std::size_t block_index = static_cast<std::size_t>(by) * blocks_x + bx;
             const std::uint8_t* const block_ptr =
                 texture.pixels.data() + block_index * static_cast<std::size_t>(block_bytes);
-            if (texture.pixel_format == CookedTexturePixelFormat::bc7_unorm) {
-                if (!bc7decomp::unpack_bc7(block_ptr, bc7_pixels.data())) {
+            using F = CookedTexturePixelFormat;
+            alignas(8) std::array<std::uint8_t, 16> block{};
+            std::memcpy(block.data(), block_ptr, block_bytes);
+            auto* pixels = decoded_pixels.data();
+            if (texture.pixel_format == F::bc7_unorm) {
+                // Each legal BC7 mode starts with a one bit in the first byte.
+                if (block[0] == 0) {
                     out_error = "Failed to unpack BC7 texture block.";
                     out_rgba8.clear();
                     return false;
                 }
-            } else if (texture.pixel_format == CookedTexturePixelFormat::bc4_unorm) {
-                rgbcx::unpack_bc4(block_ptr, bc4_pixels.data(), 4U);
+                bcdec_bc7(block.data(), pixels, 16);
+            } else if (texture.pixel_format == F::bc4_unorm) {
+                decode_bc4(std::span{block}.first<8>(), decoded_pixels);
             } else {
-                using F = CookedTexturePixelFormat;
-                // The compressed source is byte-aligned. The decoder reads aligned machine words.
-                alignas(8) std::array<std::uint8_t, 16> block{};
-                std::memcpy(block.data(), block_ptr, block_bytes);
-                auto* pixels = bc7_pixels.data();
                 if (texture.pixel_format == F::bc1_rgb || texture.pixel_format == F::bc1_rgba) {
                     bcdec_bc1(block.data(), pixels, 16);
-                    if (texture.pixel_format == F::bc1_rgb) for (auto& p : bc7_pixels) p.a = 255;
+                    if (texture.pixel_format == F::bc1_rgb) for (auto& p : decoded_pixels) p.a = 255;
                 } else if (texture.pixel_format == F::bc2) bcdec_bc2(block.data(), pixels, 16);
                 else if (texture.pixel_format == F::bc3) bcdec_bc3(block.data(), pixels, 16);
                 else {
@@ -820,18 +858,7 @@ bool decode_bc_mip0_to_rgba8(
                     const std::size_t dst_off =
                         (static_cast<std::size_t>(y) * texture.width + x) * 4U;
                     const std::size_t local_idx = static_cast<std::size_t>(py) * 4U + px;
-                    if (texture.pixel_format != CookedTexturePixelFormat::bc4_unorm) {
-                        out_rgba8[dst_off + 0U] = bc7_pixels[local_idx].r;
-                        out_rgba8[dst_off + 1U] = bc7_pixels[local_idx].g;
-                        out_rgba8[dst_off + 2U] = bc7_pixels[local_idx].b;
-                        out_rgba8[dst_off + 3U] = bc7_pixels[local_idx].a;
-                    } else {
-                        const std::uint8_t v = bc4_pixels[local_idx * 4U];
-                        out_rgba8[dst_off + 0U] = v;
-                        out_rgba8[dst_off + 1U] = v;
-                        out_rgba8[dst_off + 2U] = v;
-                        out_rgba8[dst_off + 3U] = 255U;
-                    }
+                    std::memcpy(out_rgba8.data() + dst_off, &decoded_pixels[local_idx], sizeof(RgbaPixel));
                 }
             }
         }

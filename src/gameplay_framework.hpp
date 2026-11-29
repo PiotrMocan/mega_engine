@@ -4,6 +4,7 @@
 #include "collision.hpp"
 #include "gameplay.hpp"
 #include "npc_ai.hpp"
+#include "motion_matching.hpp"
 #include "physics_world.hpp"
 #include "scene_components.hpp"
 #include "scene_document.hpp"
@@ -87,6 +88,7 @@ struct AnimatorSaveEntry {
     bool playing = true;
     std::int32_t fsm_state = 0;
     float fsm_time = 0.0F;
+    std::int32_t motion_clip = -1;
 };
 
 struct AnimatorNodeRuntime {
@@ -96,6 +98,7 @@ struct AnimatorNodeRuntime {
     float current_time = 0.0F;
     float normalized_phase = 0.0F;
     float last_clip_duration = 0.0F;
+    MotionMatchingPlayer motion_player{};
     AnimationStateMachine fsm{};
     AnimationStateMachineInstance fsm_instance{};
     bool fsm_initialized = false;

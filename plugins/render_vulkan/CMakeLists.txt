@@ -13,7 +13,7 @@ add_library(vcr_render_vulkan STATIC
     vulkan_context.cpp
 )
 vcr_configure_executable(vcr_render_vulkan 1)
-target_link_libraries(vcr_render_vulkan PUBLIC vcr_engine SDL3::SDL3-static)
+target_link_libraries(vcr_render_vulkan PUBLIC vcr_engine SDL3::SDL3)
 add_library(vcr::render ALIAS vcr_render_vulkan)
 
 if(TARGET vcr_imgui)

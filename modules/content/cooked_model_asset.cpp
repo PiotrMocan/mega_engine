@@ -1,5 +1,6 @@
 #include "cooked_model_asset.hpp"
 #include "native_asset_path.hpp"
+#include "motion_matching.hpp"
 #include "asset_pak.hpp"
 #include "gpu_grass.hpp"
 
@@ -704,7 +705,7 @@ parse_material(
         const auto& model_value = pbr->at("model");
         const auto model = model_value.is_string()
             ? parse_material_model(model_value.get_ref<const std::string&>()) : std::nullopt;
-        if (!model) {
+        if (!model || *model == MaterialModel::prototype_grid) {
             return CookedModelLoadError{
                 .code = CookedModelLoadErrorCode::invalid_material,
                 .message = "Material model must be standard, unlit, subsurface, gpu_grass or strand_hair.",
@@ -2060,6 +2061,7 @@ CookedModelLoadResult load_cooked_model_asset(
         }
         asset.animation_refs.reserve(anims_it->size());
         asset.animations.reserve(anims_it->size());
+        std::size_t motion_budget = max_motion_frames_per_model;
         for (const Json& anim_entry : *anims_it) {
             std::string clip_name;
             std::string anim_ref;
@@ -2109,6 +2111,28 @@ CookedModelLoadResult load_cooked_model_asset(
             }
             if (!asset.skeleton.empty()) {
                 bind_clip_to_skeleton(clip, asset.skeleton);
+            }
+            if (const auto mm = anim_entry.find("motion_matching"); mm != anim_entry.end()) {
+                std::optional<MotionIntent> in_place;
+                if (mm->is_object() && !mm->empty()) {
+                    MotionIntent intent;
+                    const auto read_optional = [&](std::string_view key, float limit, float& value) {
+                        return !mm->contains(key) || json_float_in_range(*mm, key, -limit, limit, value);
+                    };
+                    if (!read_optional("forward_mps", 100.0F, intent.local_velocity.y) ||
+                        !read_optional("strafe_mps", 100.0F, intent.local_velocity.x) ||
+                        !read_optional("yaw_rad_s", 20.0F, intent.yaw_rate) ||
+                        (!mm->contains("forward_mps") && !mm->contains("strafe_mps") && !mm->contains("yaw_rad_s"))) {
+                        return fail(CookedModelLoadErrorCode::invalid_json,
+                                    "Invalid in-place motion_matching trajectory.", model_diag_path);
+                    }
+                    in_place = intent;
+                }
+                if (!mm->is_object() || !index_motion_clip(asset.skeleton, clip, in_place, motion_budget)) {
+                    return fail(CookedModelLoadErrorCode::invalid_json,
+                                "Invalid motion_matching clip or motion sample budget exceeded.", model_diag_path);
+                }
+                motion_budget -= clip.motion_frames.size();
             }
             float duration = clip.duration_seconds;
             if (anim_entry.contains("duration_seconds")) {

@@ -921,6 +921,7 @@ bool load_cooked_anim_file(
 void bind_clip_to_skeleton(
     AnimationClip& clip,
     const CookedSkeletonAsset& skeleton) noexcept {
+    clip.motion_frames.clear();
     for (BoneAnimationTrack& track : clip.tracks) {
         if (!track.bone_name.empty()) {
             const std::int32_t found = skeleton.find_bone_index(track.bone_name);

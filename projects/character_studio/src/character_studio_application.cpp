@@ -1067,6 +1067,12 @@ void CharacterStudioApplication::draw_acting_left(
     CharacterPackage& pkg = shell.package();
     const EditorUiKit& kit = shell.ui_kit();
 
+    kit.section_header(EditorIcon::play, "Motion Matching");
+    shell.draw_motion_matching_controls();
+    if (ImGui::Checkbox("Use in cooked prefabs", &pkg.acting.motion_matching)) {
+        actions.mark_dirty = true;
+    }
+
     kit.section_header(EditorIcon::play, "12 Procedural Motion Clips");
     const auto& clips = shell.preview_clips();
     if (ImGui::BeginChild("##ClipList", ImVec2(-1.0F, 165.0F), ImGuiChildFlags_Borders)) {
@@ -1835,6 +1841,10 @@ int CharacterStudioApplication::run_cli(const CharacterStudioCliArgs& args) {
     if (const auto v = args.find_option("rate")) {
         try { pkg.voice.speech_rate = std::stof(std::string(*v)); mutated = true; } catch (...) {}
     }
+    if (args.has_flag("motion-matching")) {
+        pkg.acting.motion_matching = true;
+        mutated = true;
+    }
     if (const auto v = args.find_option("walk-speed")) {
         try { pkg.acting.walk_speed_mps = std::stof(std::string(*v)); mutated = true; } catch (...) {}
     }
@@ -2033,6 +2043,8 @@ void CharacterStudioApplication::print_cli_help() const {
         << "  --hair-clumping <0..1> / --hair-flyaways <0..1> / --hair-part <-1..1>\n"
         << "  --cape / --no-cape / --belt / --no-belt / --gloves / --no-gloves\n"
         << "  --pauldrons / --no-pauldrons / --beard / --no-beard / --studio-underwear / --no-studio-underwear\n"
+        << "  --motion-matching           Enable matching in CLI prefab export or GUI preview\n"
+        << "  --motion-speed / --motion-turn  Preview forward m/s and turn rad/s\n"
         << "  --temperament / --pitch / --rate / --walk-speed / --run-speed\n"
         << "  --add-node <id:sp:en[:ru]> Append bilingual dialogue node\n"
         << "  --export-wav <path>       Synthesize first dialogue node to PCM WAV\n"

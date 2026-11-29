@@ -22,6 +22,10 @@ option(VCR_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 
 include(cmake/VcrHost.cmake)
 
+option(VCR_COMPACT_DEBUG "Use full Debug links to avoid storing incremental linker databases" OFF)
+if(MSVC AND VCR_COMPACT_DEBUG)
+    add_link_options("$<$<CONFIG:Debug>:/INCREMENTAL:NO>")
+endif()
 if(MSVC AND CMAKE_CXX_FLAGS MATCHES "/fsanitize=address")
     add_link_options(/INCREMENTAL:NO)
 endif()
@@ -43,8 +47,13 @@ if(NOT VCR_HAS_scene)
 endif()
 
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-set(SDL_SHARED OFF CACHE BOOL "" FORCE)
-set(SDL_STATIC ON CACHE BOOL "" FORCE)
+option(VCR_SHARED_SDL "Use one SDL3 DLL per engine configuration" ON)
+set(SDL_SHARED ${VCR_SHARED_SDL} CACHE BOOL "" FORCE)
+if(VCR_SHARED_SDL)
+    set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+else()
+    set(SDL_STATIC ON CACHE BOOL "" FORCE)
+endif()
 set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
 set(SDL_TESTS OFF CACHE BOOL "" FORCE)
 set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -93,106 +102,55 @@ set(OPENEXR_FORCE_INTERNAL_IMATH ON CACHE BOOL "" FORCE)
 set(IMATH_INSTALL OFF CACHE BOOL "" FORCE)
 set(IMATH_INSTALL_PKG_CONFIG OFF CACHE BOOL "" FORCE)
 
-FetchContent_Declare(
-    SDL3
-    GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
-    GIT_TAG release-3.4.12
-    GIT_SHALLOW TRUE
-)
-FetchContent_Declare(
-    glm
-    GIT_REPOSITORY https://github.com/g-truc/glm.git
-    GIT_TAG 1.0.1
-    GIT_SHALLOW TRUE
-)
-FetchContent_Declare(
-    nlohmann_json
-    GIT_REPOSITORY https://github.com/nlohmann/json.git
-    GIT_TAG v3.12.0
-    GIT_SHALLOW TRUE
-)
-FetchContent_Declare(
-    DearImGui
-    GIT_REPOSITORY https://github.com/ocornut/imgui.git
-    GIT_TAG v1.92.8-docking
-    GIT_SHALLOW TRUE
-)
-FetchContent_Declare(
-    ImGuizmo
-    GIT_REPOSITORY https://github.com/CedricGuillemet/ImGuizmo.git
-    GIT_TAG 1.10
-    GIT_SHALLOW TRUE
-)
-FetchContent_Declare(
-    assimp
-    GIT_REPOSITORY https://github.com/assimp/assimp.git
-    GIT_TAG v6.0.5
-    GIT_SHALLOW TRUE
-)
-FetchContent_Declare(
-    OpenEXR
-    GIT_REPOSITORY
-        https://github.com/AcademySoftwareFoundation/openexr.git
-    GIT_TAG v3.4.13
-    GIT_SHALLOW TRUE
-)
+include(cmake/VcrDependencies.cmake)
+set(GLM_BUILD_LIBRARY OFF CACHE BOOL "" FORCE)
 set(MESHOPT_BUILD_DEMO OFF CACHE BOOL "" FORCE)
 set(MESHOPT_BUILD_GLTFPACK OFF CACHE BOOL "" FORCE)
 set(MESHOPT_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(meshoptimizer
-    GIT_REPOSITORY https://github.com/zeux/meshoptimizer.git
-    GIT_TAG 6daea4695c48338363b08022d2fb15deaef6ac09
-)
-FetchContent_Declare(
-    miniaudio
-    GIT_REPOSITORY https://github.com/mackron/miniaudio.git
-    GIT_TAG 0.11.25
-    GIT_SHALLOW TRUE
-)
-FetchContent_Declare(
-    bc7enc_rdo
-    GIT_REPOSITORY https://github.com/richgel999/bc7enc_rdo.git
-    GIT_TAG b9438627eef73a1157e84201b6fa6eb2ffd6d9f0
-)
 
-FetchContent_MakeAvailable(glm nlohmann_json)
+# The SDK reads the include roots from the same configuration as its engine DLL.
+vcr_dependency(glm)
+add_subdirectory("${glm_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/_deps/glm-build" EXCLUDE_FROM_ALL)
+vcr_dependency(nlohmann_json FILES include LICENSE.MIT)
+if(NOT TARGET nlohmann_json::nlohmann_json)
+    add_library(vcr_json_headers INTERFACE)
+    target_include_directories(vcr_json_headers SYSTEM INTERFACE "${nlohmann_json_SOURCE_DIR}/include")
+    add_library(nlohmann_json::nlohmann_json ALIAS vcr_json_headers)
+endif()
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/vcr_sdk_includes.txt" CONTENT
+    "@glm_SOURCE_DIR@\n@nlohmann_json_SOURCE_DIR@/include\n" @ONLY)
+
+if(VCR_MODULE_AUTHORING STREQUAL "builtin" AND VCR_HAS_authoring)
+    vcr_dependency(assimp EXCLUDE test)
+    add_subdirectory("${assimp_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/_deps/assimp-build" EXCLUDE_FROM_ALL)
+endif()
 if(VCR_HAS_content)
-    FetchContent_MakeAvailable(assimp meshoptimizer)
+    vcr_dependency(meshoptimizer)
+    add_subdirectory("${meshoptimizer_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/_deps/meshoptimizer-build" EXCLUDE_FROM_ALL)
+    vcr_dependency(stb_image RAW contrib/stb/stb_image.h)
 endif()
 if(VCR_MODULE_CONTENT STREQUAL "builtin")
-    FetchContent_MakeAvailable(OpenEXR)
+    vcr_dependency(imath)
+    FetchContent_Declare(Imath SOURCE_DIR "${imath_SOURCE_DIR}")
+    vcr_dependency(openexr EXCLUDE src/test/OpenEXRFuzzTest/oss-fuzz)
+    set(openexr_BINARY_DIR "${CMAKE_BINARY_DIR}/_deps/openexr-build")
+    add_subdirectory("${openexr_SOURCE_DIR}" "${openexr_BINARY_DIR}" EXCLUDE_FROM_ALL)
+    vcr_dependency(bcdec FILES bcdec.h LICENSE)
+    vcr_dependency(bc7enc_rdo FILES bc7enc.cpp bc7enc.h LICENSE)
 endif()
 if(VCR_RENDER_PROVIDER)
-    FetchContent_MakeAvailable(SDL3)
+    vcr_dependency(sdl3)
+    add_subdirectory("${sdl3_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/_deps/sdl3-build" EXCLUDE_FROM_ALL)
+    if(TARGET SDL3-shared)
+        set_target_properties(SDL3-shared PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    endif()
 endif()
 if(VCR_RENDER_PROVIDER AND VCR_HAS_authoring)
-    FetchContent_GetProperties(DearImGui)
-    if(NOT dearimgui_POPULATED)
-        FetchContent_Populate(DearImGui)
-    endif()
-    FetchContent_GetProperties(ImGuizmo)
-    if(NOT imguizmo_POPULATED)
-        FetchContent_Populate(ImGuizmo)
-    endif()
+    vcr_dependency(dearimgui)
+    vcr_dependency(imguizmo)
 endif()
-
 if(VCR_MODULE_AUDIO_CONTENT STREQUAL "builtin" OR (VCR_HAS_audio AND VCR_MODULE_AUDIO STREQUAL "builtin"))
-    FetchContent_GetProperties(miniaudio)
-    if(NOT miniaudio_POPULATED)
-        FetchContent_Populate(miniaudio)
-    endif()
-endif()
-
-if(VCR_MODULE_CONTENT STREQUAL "builtin")
-    FetchContent_Declare(bcdec
-        GIT_REPOSITORY https://github.com/iOrange/bcdec.git
-        GIT_TAG 80859ed3b7afb1c527a2a99d70c61457bea72d0c
-        SOURCE_SUBDIR header_only)
-    FetchContent_MakeAvailable(bcdec)
-    FetchContent_GetProperties(bc7enc_rdo)
-    if(NOT bc7enc_rdo_POPULATED)
-        FetchContent_Populate(bc7enc_rdo)
-    endif()
+    vcr_dependency(miniaudio FILES miniaudio.h extras/stb_vorbis.c LICENSE)
 endif()
 
 if(VCR_RENDER_PROVIDER AND VCR_HAS_authoring)
@@ -209,7 +167,7 @@ if(VCR_RENDER_PROVIDER AND VCR_HAS_authoring)
         "${dearimgui_SOURCE_DIR}/backends"
         "${imguizmo_SOURCE_DIR}/src"
     )
-    target_link_libraries(vcr_imgui PUBLIC SDL3::SDL3-static)
+    target_link_libraries(vcr_imgui PUBLIC SDL3::SDL3)
 endif()
 
 find_package(Threads REQUIRED)
@@ -217,16 +175,12 @@ find_package(Threads REQUIRED)
 if(VCR_MODULE_CONTENT STREQUAL "builtin")
     add_library(vcr_bc7enc STATIC
         "${bc7enc_rdo_SOURCE_DIR}/bc7enc.cpp"
-        "${bc7enc_rdo_SOURCE_DIR}/bc7decomp.cpp"
-        "${bc7enc_rdo_SOURCE_DIR}/rgbcx.cpp"
     )
     target_include_directories(vcr_bc7enc SYSTEM PUBLIC
         "${bc7enc_rdo_SOURCE_DIR}"
     )
     set_source_files_properties(
         "${bc7enc_rdo_SOURCE_DIR}/bc7enc.cpp"
-        "${bc7enc_rdo_SOURCE_DIR}/bc7decomp.cpp"
-        "${bc7enc_rdo_SOURCE_DIR}/rgbcx.cpp"
         PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/W0,-w>"
     )
 endif()
@@ -288,7 +242,7 @@ endif()
 
 if(VCR_HAS_content)
     add_library(vcr_stb INTERFACE)
-    target_include_directories(vcr_stb SYSTEM INTERFACE "${assimp_SOURCE_DIR}/contrib/stb")
+    target_include_directories(vcr_stb SYSTEM INTERFACE "${stb_image_SOURCE_DIR}")
 endif()
 foreach(module IN ITEMS content scene physics audio_content audio gameplay authoring)
     if(VCR_HAS_${module})
@@ -300,9 +254,19 @@ if(VCR_HAS_audio_content AND NOT VCR_HAS_audio)
     target_sources(vcr_engine PRIVATE modules/audio_disabled/audio_engine.cpp)
 endif()
 
+if(MSVC)
+    # CMake's automatic DLL exporter checks input timestamps. Restoring an
+    # optional module can reintroduce older objects without updating exports.def.
+    get_target_property(engine_sources vcr_engine SOURCES)
+    string(SHA256 source_list_hash "${engine_sources}")
+    set(module_def "${CMAKE_CURRENT_BINARY_DIR}/generated/vcr_engine_modules.def")
+    file(CONFIGURE OUTPUT "${module_def}" CONTENT "; @source_list_hash@\nEXPORTS\n" @ONLY)
+    target_sources(vcr_engine PRIVATE "${module_def}")
+endif()
+
 if(VCR_RENDER_PROVIDER)
     add_library(vcr_window_icon STATIC src/window_icon_sdl.cpp)
-    target_link_libraries(vcr_window_icon PUBLIC vcr_engine SDL3::SDL3-static)
+    target_link_libraries(vcr_window_icon PUBLIC vcr_engine SDL3::SDL3)
     vcr_apply_cxx_warning_flags(vcr_window_icon)
 endif()
 
@@ -399,6 +363,11 @@ if(VCR_RENDER_PROVIDER)
             src/world_surface.cpp src/mcp_server.cpp resources/vulkan_editor.rc)
         vcr_configure_host(vulkan_editor)
         target_link_libraries(vulkan_editor PRIVATE vcr::studio vcr_frame_plugins vcr_asset_import shell32)
+        option(VCR_EDITOR_WHITEBOX "Build the White Box level prototyping plugin" ON)
+        if(VCR_EDITOR_WHITEBOX)
+            add_subdirectory(plugins/white_box)
+            target_link_libraries(vulkan_editor PRIVATE vcr_white_box)
+        endif()
         foreach(tool IN ITEMS project_manager icon_tool)
             add_executable(vulkan_${tool} src/${tool}_main.cpp src/${tool}_application.cpp resources/vulkan_${tool}.rc)
             vcr_configure_host(vulkan_${tool})

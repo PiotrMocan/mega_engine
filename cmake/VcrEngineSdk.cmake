@@ -78,10 +78,8 @@ set(_vcr_release_dll "")
 set(_vcr_release_lib "")
 set(_vcr_debug_dll "")
 set(_vcr_debug_lib "")
-set(_vcr_sdk_deps_dir "")
 
 if(NOT "${VCR_ENGINE_SDK_BUILD_DIR}" STREQUAL "")
-    set(_vcr_sdk_deps_dir "${VCR_ENGINE_SDK_BUILD_DIR}/_deps")
     if(_vcr_is_multi_config)
         _vcr_locate_sdk_pair(_vcr_release_dll _vcr_release_lib "${VCR_ENGINE_SDK_BUILD_DIR}" vcr_engine)
         _vcr_locate_sdk_pair(_vcr_debug_dll _vcr_debug_lib "${VCR_ENGINE_SDK_BUILD_DIR}" vcr_engined)
@@ -124,12 +122,9 @@ else()
     elseif(_vcr_is_debug)
         set(VCR_ENGINE_DLL "${_vcr_debug_dll}")
         set(VCR_ENGINE_IMP_LIB "${_vcr_debug_lib}")
-        set(_vcr_sdk_deps_dir "${VCR_ENGINE_ROOT}/build/windows-debug/_deps")
     elseif(_vcr_is_asan)
         _vcr_locate_sdk_pair(VCR_ENGINE_DLL VCR_ENGINE_IMP_LIB "${VCR_ENGINE_ROOT}/build/windows-asan" vcr_engine)
-        if(NOT "${VCR_ENGINE_DLL}" STREQUAL "" AND NOT "${VCR_ENGINE_IMP_LIB}" STREQUAL "")
-            set(_vcr_sdk_deps_dir "${VCR_ENGINE_ROOT}/build/windows-asan/_deps")
-        else()
+        if("${VCR_ENGINE_DLL}" STREQUAL "" OR "${VCR_ENGINE_IMP_LIB}" STREQUAL "")
             set(VCR_ENGINE_DLL "${_vcr_release_dll}")
             set(VCR_ENGINE_IMP_LIB "${_vcr_release_lib}")
         endif()
@@ -137,19 +132,6 @@ else()
         set(VCR_ENGINE_DLL "${_vcr_release_dll}")
         set(VCR_ENGINE_IMP_LIB "${_vcr_release_lib}")
     endif()
-endif()
-
-if("${_vcr_sdk_deps_dir}" STREQUAL "" OR
-   NOT EXISTS "${_vcr_sdk_deps_dir}/glm-src/glm/glm.hpp" OR
-   NOT EXISTS "${_vcr_sdk_deps_dir}/nlohmann_json-src/include/nlohmann/json.hpp")
-    set(_vcr_sdk_deps_dir "")
-    foreach(_vcr_cfg IN ITEMS windows-release windows-debug windows-asan)
-        if(EXISTS "${VCR_ENGINE_ROOT}/build/${_vcr_cfg}/_deps/glm-src/glm/glm.hpp" AND
-           EXISTS "${VCR_ENGINE_ROOT}/build/${_vcr_cfg}/_deps/nlohmann_json-src/include/nlohmann/json.hpp")
-            set(_vcr_sdk_deps_dir "${VCR_ENGINE_ROOT}/build/${_vcr_cfg}/_deps")
-            break()
-        endif()
-    endforeach()
 endif()
 
 if(NOT DEFINED VCR_ENGINE_DLL OR "${VCR_ENGINE_DLL}" STREQUAL "" OR NOT EXISTS "${VCR_ENGINE_DLL}")
@@ -180,35 +162,79 @@ if(_vcr_engine_include_dirs STREQUAL "")
         "Unable to locate VCR engine headers in '${CMAKE_SOURCE_DIR}/engine/include' or '${VCR_ENGINE_ROOT}/src'.")
 endif()
 
-if(NOT "${_vcr_sdk_deps_dir}" STREQUAL "" AND
-   EXISTS "${_vcr_sdk_deps_dir}/glm-src/glm/glm.hpp" AND
-   EXISTS "${_vcr_sdk_deps_dir}/nlohmann_json-src/include/nlohmann/json.hpp")
-    list(APPEND _vcr_engine_include_dirs
-        "${_vcr_sdk_deps_dir}/glm-src"
-        "${_vcr_sdk_deps_dir}/nlohmann_json-src/include"
-    )
-elseif(EXISTS "${CMAKE_SOURCE_DIR}/engine/include/glm/glm.hpp" AND
-       EXISTS "${CMAKE_SOURCE_DIR}/engine/include/nlohmann/json.hpp")
-    # Pre-vendored third-party headers are already under engine/include.
-else()
+# New engine trees publish their exact header roots. Older SDK trees keep
+# them under _deps. A standalone bundled SDK can also carry both include trees.
+get_filename_component(_vcr_selected_bin "${VCR_ENGINE_DLL}" DIRECTORY)
+set(_vcr_sdk_headers "")
+if(EXISTS "${CMAKE_SOURCE_DIR}/engine/include/glm/glm.hpp" AND
+   EXISTS "${CMAKE_SOURCE_DIR}/engine/include/nlohmann/json.hpp" AND
+   VCR_ENGINE_DLL STREQUAL "${CMAKE_SOURCE_DIR}/${VCR_ENGINE_DLL_NAME}")
+    set(_vcr_sdk_headers "${CMAKE_SOURCE_DIR}/engine/include")
+endif()
+foreach(_vcr_tree IN ITEMS "${_vcr_selected_bin}/.." "${VCR_ENGINE_SDK_BUILD_DIR}"
+        "${VCR_ENGINE_ROOT}/build/windows-release" "${VCR_ENGINE_ROOT}/build/windows-debug"
+        "${VCR_ENGINE_ROOT}/build/windows-asan")
+    if(_vcr_sdk_headers)
+        break()
+    endif()
+    if(NOT _vcr_tree)
+        continue()
+    endif()
+    set(_vcr_glm "${_vcr_tree}/_deps/glm-src")
+    set(_vcr_json "${_vcr_tree}/_deps/nlohmann_json-src/include")
+    if(EXISTS "${_vcr_tree}/vcr_sdk_includes.txt")
+        file(STRINGS "${_vcr_tree}/vcr_sdk_includes.txt" _vcr_paths ENCODING UTF-8)
+        list(LENGTH _vcr_paths _vcr_count)
+        if(_vcr_count EQUAL 2)
+            list(GET _vcr_paths 0 _vcr_glm)
+            list(GET _vcr_paths 1 _vcr_json)
+        endif()
+    endif()
+    if(EXISTS "${_vcr_glm}/glm/glm.hpp" AND EXISTS "${_vcr_json}/nlohmann/json.hpp")
+        set(_vcr_sdk_headers "${_vcr_glm}" "${_vcr_json}")
+    endif()
+endforeach()
+if(_vcr_sdk_headers)
+    list(APPEND _vcr_engine_include_dirs ${_vcr_sdk_headers})
+elseif(NOT EXISTS "${CMAKE_SOURCE_DIR}/engine/include/glm/glm.hpp" OR
+       NOT EXISTS "${CMAKE_SOURCE_DIR}/engine/include/nlohmann/json.hpp")
+    # A standalone project also shares its source-only headers across its three
+    # configurations. Each FetchContent sub-build and its stamps stay local.
+    set(_vcr_header_cache "${CMAKE_SOURCE_DIR}/engine/deps")
+    set(_vcr_glm_cache "${_vcr_header_cache}/glm-0af55ccecd98")
+    set(_vcr_json_cache "${_vcr_header_cache}/json-b8cb0ef2dd7f")
+    file(MAKE_DIRECTORY "${_vcr_header_cache}")
+    file(LOCK "${_vcr_header_cache}/headers.lock" GUARD FILE TIMEOUT 600)
+    if(EXISTS "${_vcr_glm_cache}/.complete" AND NOT FETCHCONTENT_SOURCE_DIR_GLM)
+        set(FETCHCONTENT_SOURCE_DIR_GLM "${_vcr_glm_cache}")
+    endif()
+    if(EXISTS "${_vcr_json_cache}/.complete" AND NOT FETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON)
+        set(FETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON "${_vcr_json_cache}")
+    endif()
     include(FetchContent)
-    FetchContent_Declare(
-        glm
-        GIT_REPOSITORY https://github.com/g-truc/glm.git
-        GIT_TAG 1.0.1
-        GIT_SHALLOW TRUE
-    )
-    FetchContent_Declare(
-        nlohmann_json
-        GIT_REPOSITORY https://github.com/nlohmann/json.git
-        GIT_TAG v3.12.0
-        GIT_SHALLOW TRUE
-    )
+    if(POLICY CMP0135)
+        cmake_policy(SET CMP0135 NEW)
+    endif()
+    FetchContent_Declare(glm
+        URL https://codeload.github.com/g-truc/glm/tar.gz/0af55ccecd98d4e5a8d1fad7de25ba429d60e863
+        URL_HASH SHA256=e7f187d83523f505eb38dd25d297ea6c0d4ed856d733e808f18253f5a8fa88a0
+        SOURCE_DIR "${_vcr_glm_cache}" SOURCE_SUBDIR header_only)
+    FetchContent_Declare(nlohmann_json
+        URL https://github.com/nlohmann/json/releases/download/v3.12.0/include.zip
+        URL_HASH SHA256=b8cb0ef2dd7f57f18933997c9934bb1fa962594f701cd5a8d3c2c80541559372
+        SOURCE_DIR "${_vcr_json_cache}" SOURCE_SUBDIR header_only)
     FetchContent_MakeAvailable(glm nlohmann_json)
-    list(APPEND _vcr_engine_include_dirs
-        "${glm_SOURCE_DIR}"
-        "${nlohmann_json_SOURCE_DIR}/include"
-    )
+    if(glm_SOURCE_DIR STREQUAL _vcr_glm_cache)
+        file(TOUCH "${_vcr_glm_cache}/.complete")
+    endif()
+    if(nlohmann_json_SOURCE_DIR STREQUAL _vcr_json_cache)
+        file(TOUCH "${_vcr_json_cache}/.complete")
+    endif()
+    set(_vcr_json "${nlohmann_json_SOURCE_DIR}")
+    if(EXISTS "${_vcr_json}/include/nlohmann/json.hpp")
+        set(_vcr_json "${_vcr_json}/include")
+    endif()
+    list(APPEND _vcr_engine_include_dirs "${glm_SOURCE_DIR}" "${_vcr_json}")
 endif()
 
 if(MSVC AND _vcr_is_asan)

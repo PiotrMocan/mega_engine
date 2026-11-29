@@ -46,6 +46,16 @@ The preview and default cook use 2048 × 2048 skin maps. Other materials stay at
 
 **Cook & Verify** loads the staged model, textures, audio, dialogue, localization and prefabs through the engine loaders before publishing them. A failed replacement restores the previous cooked outputs as a set. If the studio exits during publication, exporting the same character again first restores the previous set. Each character has its own writer lock. Its temporary files and recovery journal live beside the project's asset root. A multi-file update completes when the cook reports success. A failed preview cook keeps the previous model resident in the viewport.
 
+## Motion matching
+
+In **Acting, Voice & Dialogue**, enable **Preview motion matching** and change **Forward speed** (m/s) or **Turn rate** (rad/s). The readout shows the selected clip and its current time. **Pause** holds the pose. Selecting a clip returns to manual playback. **Use in cooked prefabs** saves the choice in the character's acting settings and enables matching on the exported player and NPC.
+
+The Studio indexes idle, walk, run and both turn cycles. The authored walk and run speeds describe these in-place animations. Jump, landing, dialogue and other action clips remain available for explicit playback. To preview running from the command line, use `--tab act --motion-matching --motion-speed 4.9`. For a headless export, add `--motion-matching` to `--cli --cook --verify`.
+
+In the engine, select **Motion Matching** on the Animator. Parameter X is forward speed in m/s and parameter Y is yaw rate in rad/s (positive turns right). Game code can also supply local X/Z velocity through `MotionIntent`. For a custom model, add `"motion_matching": {}` to each participating entry in its `.vcrasset.json` animations array to sample its root trajectory. For in-place clips, supply `forward_mps`, `strafe_mps` or `yaw_rad_s` inside that object. Other entries are excluded. A model without indexed clips plays the Animator's primary clip.
+
+At model load the engine samples the bound clips at 30 Hz and records root-relative foot positions, foot velocities, and the trajectory at 0.2 and 0.5 seconds. Foot features recognize names such as `Foot_L`, `LeftFoot`, `L_Foot` and `Foot.L` and their right-side equivalents. Missing feet contribute zero to the pose cost. Matched poses keep horizontal root travel in the controller or the optional root-motion sink. Each character periodically searches the shared frames, continues the current clip while it is a good match, and crossfades for 0.12 seconds after a jump to a new frame.
+
 ## Headless CLI (`--cli` / `--dry-run`)
 
 Single-command end-to-end creation, modification, cooking, and verification without opening a window:

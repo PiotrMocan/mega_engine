@@ -1,5 +1,6 @@
 #include "character_ai_bridge.hpp"
 #include "character_package.hpp"
+#include "motion_matching.hpp"
 #include "character_paint_projection.hpp"
 #include "character_strand_groom.hpp"
 #include "character_surface_picker.hpp"
@@ -131,6 +132,7 @@ bool test_non_destructive_handoff_and_foreign_fields() {
         .text_ru = "Держи периметр, путник.",
         .voice_clip_id = "custom_ru",
     });
+    act_pkg.acting.motion_matching = true;
     VCR_EXPECT(vcr::save_character_package_file(pkg_path, act_pkg, err), err);
 
     // Step 4: Char Gen reloads & verifies ZERO loss of any stage's data or foreign JSON keys
@@ -143,6 +145,7 @@ bool test_non_destructive_handoff_and_foreign_fields() {
     VCR_EXPECT(roundtrip.wardrobe.top_style == vcr::TopGarmentStyle::trench_coat, "Outfit must survive act");
     VCR_EXPECT(roundtrip.wardrobe.has_cape, "Cape flag must survive act");
     VCR_EXPECT(roundtrip.paint_strokes.size() == 1U, "Paint stroke must survive act");
+    VCR_EXPECT(roundtrip.acting.motion_matching, "Motion matching preference must persist");
     VCR_EXPECT(roundtrip.voice.pitch_hz < 110.0F, "Voice pitch must persist");
     VCR_EXPECT(roundtrip.acting.temperament == vcr::CharacterTemperament::stern, "Temperament must persist");
     VCR_EXPECT(roundtrip.dialogue.nodes.size() >= 2U, "Dialogue nodes must persist");
@@ -467,6 +470,7 @@ bool test_offline_ai_and_full_cook_roundtrip() {
     vcr::CharacterCookOptions opts{};
     opts.texture_resolution = 128U; // Fast CI verification bake
     opts.verify_before_publish = true;
+    pkg.acting.motion_matching = true;
     vcr::CharacterCookReport report{};
     std::string err;
     VCR_EXPECT(vcr::cook_character_package_to_project(pkg, project_dir, opts, report, err), err);
@@ -480,6 +484,22 @@ bool test_offline_ai_and_full_cook_roundtrip() {
     VCR_EXPECT(model_res.value().animations.size() >= 12U,
                "Cooked model asset must reload >= 12 animation clips");
 
+    const auto& loaded_clips = model_res.value().animations;
+    VCR_EXPECT(std::count_if(loaded_clips.begin(), loaded_clips.end(), [](const auto& c) {
+        return !c.motion_frames.empty();
+    }) == 5, "Cook must index idle, walk, run and both turn cycles");
+    vcr::MotionMatchingPlayer player;
+    vcr::SkeletonPose scratch{}, matched_pose{};
+    const auto matches = [&](float speed, float turn, std::string_view name) {
+        for (int i = 0; i < 30; ++i) {
+            if (!vcr::evaluate_motion_matching(model_res.value().skeleton, loaded_clips,
+                    {{0.0F, speed}, turn}, 1.0F / 60.0F, true, player, scratch, matched_pose)) return false;
+        }
+        return loaded_clips[player.clip_index].name == name;
+    };
+    VCR_EXPECT(matches(0.0F, 0.0F, "idle") && matches(pkg.acting.walk_speed_mps, 0.0F, "walk") &&
+               matches(pkg.acting.run_speed_mps, 0.0F, "run") && matches(0.0F, -1.57F, "turn_left") &&
+               matches(0.0F, 1.57F, "turn_right"), "Cooked motion database must follow speed and heading");
     const std::filesystem::path tex_dir =
         asset_root / "characters" / report.character_slug / "textures";
     std::error_code tex_ec;
@@ -520,6 +540,10 @@ bool test_offline_ai_and_full_cook_roundtrip() {
     VCR_EXPECT(vcr::instantiate_prefab_file(
         player_scene, asset_root, report.player_prefab_relative.generic_string(),
         vcr::PrefabInstantiateOptions{}, p_res, err), err);
+    VCR_EXPECT(npc_scene.animators().size() == 1 && player_scene.animators().size() == 1 &&
+               npc_scene.animators().values().front().mode == vcr::AnimatorBlendMode::motion_matching &&
+               player_scene.animators().values().front().mode == vcr::AnimatorBlendMode::motion_matching,
+               "Exported playable and NPC prefabs must select motion matching");
     const auto source = asset_root / report.model_asset_relative.parent_path() / "source" /
         (report.character_slug + ".vcrchar.json");
     const auto original_name = pkg.identity.display_name;

@@ -100,6 +100,18 @@ struct AnimationEventDef {
     float float_param = 1.0F;
 };
 
+// Model-local X/Z displacement and forward direction at a prediction horizon.
+struct MotionTrajectoryPoint {
+    glm::vec2 displacement{0.0F};
+    glm::vec2 facing{0.0F, 1.0F};
+};
+
+struct MotionMatchFrame {
+    std::array<MotionTrajectoryPoint, 2> trajectory{};
+    std::array<glm::vec3, 2> feet{};
+    std::array<glm::vec3, 2> foot_velocities{};
+};
+
 struct AnimationClip {
     std::string name{};
     float duration_seconds = 0.0F;
@@ -107,6 +119,8 @@ struct AnimationClip {
     bool looping = true;
     std::vector<BoneAnimationTrack> tracks{};
     std::vector<AnimationEventDef> events{};
+    // Derived from the bound clip at load time and shared by its players.
+    std::vector<MotionMatchFrame> motion_frames{};
 };
 
 [[nodiscard]] bool write_cooked_skin_file(

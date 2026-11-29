@@ -21,6 +21,7 @@ enum class MaterialModel : std::uint32_t {
     subsurface = 2,
     gpu_grass = 3,
     strand_hair = 4,
+    prototype_grid = 5,
 };
 [[nodiscard]] constexpr std::string_view to_token(MaterialModel model) noexcept {
     switch (model) {
@@ -29,6 +30,7 @@ enum class MaterialModel : std::uint32_t {
     case MaterialModel::subsurface: return "subsurface";
     case MaterialModel::gpu_grass: return "gpu_grass";
     case MaterialModel::strand_hair: return "strand_hair";
+    case MaterialModel::prototype_grid: return "prototype_grid";
     }
     return "standard";
 }
@@ -38,6 +40,7 @@ enum class MaterialModel : std::uint32_t {
     if (token == "subsurface") return MaterialModel::subsurface;
     if (token == "gpu_grass") return MaterialModel::gpu_grass;
     if (token == "strand_hair") return MaterialModel::strand_hair;
+    if (token == "prototype_grid") return MaterialModel::prototype_grid;
     return std::nullopt;
 }
 [[nodiscard]] inline float dielectric_f0(float ior) noexcept {
@@ -104,7 +107,8 @@ static_assert(offsetof(PbrMaterial, subsurface_strength) == 44U);
     if (material.model != MaterialModel::standard && material.model != MaterialModel::unlit &&
         material.model != MaterialModel::subsurface &&
         material.model != MaterialModel::gpu_grass &&
-        material.model != MaterialModel::strand_hair) {
+        material.model != MaterialModel::strand_hair &&
+        material.model != MaterialModel::prototype_grid) {
         material.model = MaterialModel::standard;
     }
     if (static_cast<std::uint32_t>(material.subsurface_profile) >

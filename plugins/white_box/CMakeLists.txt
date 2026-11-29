@@ -1,0 +1,5 @@
+add_library(vcr_white_box STATIC white_box.cpp)
+target_include_directories(vcr_white_box PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(vcr_white_box INTERFACE VCR_EDITOR_WHITEBOX=1)
+target_link_libraries(vcr_white_box PUBLIC vcr::studio)
+vcr_apply_cxx_warning_flags(vcr_white_box)

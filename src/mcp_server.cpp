@@ -77,7 +77,7 @@ constexpr std::array<std::string_view, 33> runtime_tool_names{
     "engine.quit",
 };
 
-constexpr std::array<std::string_view, 64> editor_tool_names{
+constexpr auto editor_tool_names = std::to_array<std::string_view>({
     "weather.get", "weather.set", "weather.simulate",
     "render.set_exposure",
     "render.set_color_grading",
@@ -136,11 +136,14 @@ constexpr std::array<std::string_view, 64> editor_tool_names{
     "editor.assets.import",
     "editor.material.get",
     "editor.material.set_tessellation",
+#ifdef VCR_EDITOR_WHITEBOX
+    "editor.white_box.place",
+#endif
     "editor.landscape.create_flat_ground",
     "editor.landscape.scatter_model",
     "capture.screenshot",
     "engine.quit",
-};
+});
 
 enum class LineStatus : std::uint8_t {
     line,
@@ -1058,7 +1061,7 @@ void append_weather_tools(Json& tools) {
                 {"ior", Json{{"type", "number"}, {"minimum", 1.0},
                                 {"maximum", std::numeric_limits<float>::max()}}},
                 {"model", Json{{"type", "string"},
-                                  {"enum", Json::array({"standard", "unlit", "subsurface"})}}},
+                                  {"enum", Json::array({"standard", "unlit", "subsurface", "prototype_grid"})}}},
                 {"subsurface_profile", Json{{"type", "string"},
                     {"enum", Json::array({"none", "narrow", "medium", "wide", "foliage"})}}},
                 {"subsurface_strength", Json{{"type", "number"},
@@ -1100,7 +1103,7 @@ void append_weather_tools(Json& tools) {
             {"ior", Json{{"type", "number"}, {"minimum", 1.0},
                             {"maximum", std::numeric_limits<float>::max()}}},
             {"model", Json{{"type", "string"},
-                              {"enum", Json::array({"standard", "unlit", "subsurface"})}}},
+                              {"enum", Json::array({"standard", "unlit", "subsurface", "prototype_grid"})}}},
             {"subsurface_profile", Json{{"type", "string"},
                 {"enum", Json::array({"none", "narrow", "medium", "wide", "foliage"})}}},
             {"subsurface_strength", Json{{"type", "number"},
@@ -1205,6 +1208,22 @@ void append_weather_tools(Json& tools) {
                          "maximum_factor", "up_facing_only", "normal_threshold",
                          "uv_edge_fade"})),
         false, false, true));
+#ifdef VCR_EDITOR_WHITEBOX
+    tools.push_back(tool_definition(
+        "editor.white_box.place", "Place a White Box piece",
+        "Place a grid-textured prototype at the exact world-space centre of its base. "
+        "Size is width, height and depth in metres. Ramps and stairs rise toward -Z at zero rotation. "
+        "Returns the selected root. One history undo removes the whole piece.",
+        object_schema(Json{
+            {"shape", Json{{"type", "string"}, {"enum", Json::array({"block", "floor", "wall", "ramp", "stairs"})}}},
+            {"base", vec3_schema},
+            {"size", Json{{"type", "array"}, {"minItems", 3}, {"maxItems", 3},
+                          {"items", Json{{"type", "number"}, {"minimum", 0.05}, {"maximum", 512}}}}},
+            {"tint", light_color_schema},
+            {"rotation_degrees", Json{{"type", "integer"}, {"enum", Json::array({0, 90, 180, 270})}}},
+            {"steps", Json{{"type", "integer"}, {"minimum", 2}, {"maximum", 32}}}},
+            Json::array({"shape", "base"})), false, false, false));
+#endif
     tools.push_back(tool_definition(
         "editor.landscape.create_flat_ground", "Create flat terrain",
         "Create an explicitly sized flat authored ground plane.",
@@ -1247,7 +1266,7 @@ void append_weather_tools(Json& tools) {
         "Attach or replace an AnimatorComponent for skeletal animation, blend spaces, state machines, layer masks, root motion, and IK.",
         object_schema(Json{
             {"id", handle_schema},
-            {"mode", Json{{"type", "string"}, {"enum", Json::array({"single_clip", "blend_space_1d", "blend_space_2d", "state_machine"})}}},
+            {"mode", Json{{"type", "string"}, {"enum", Json::array({"single_clip", "blend_space_1d", "blend_space_2d", "state_machine", "motion_matching"})}}},
             {"clip_name", Json{{"type", "string"}, {"maxLength", max_animator_clip_name_bytes}}},
             {"secondary_clip_name", Json{{"type", "string"}, {"maxLength", max_animator_clip_name_bytes}}},
             {"upper_body_root_bone", Json{{"type", "string"}, {"maxLength", max_animator_bone_name_bytes}}},
@@ -1902,7 +1921,7 @@ void append_weather_tools(Json& tools) {
         const auto token = get_string(arguments, "model");
         const auto model = token ? parse_material_model(*token) : std::nullopt;
         if (!model || *model == MaterialModel::gpu_grass) {
-            error = "model must be standard, unlit or subsurface";
+            error = "model must be standard, unlit, subsurface or prototype_grid";
             return false;
         }
         command.material.model = *model;
@@ -2908,7 +2927,7 @@ void append_weather_tools(Json& tools) {
         const auto m = get_string(object, "mode");
         AnimatorBlendMode parsed_mode{};
         if (!m || !parse_animator_blend_mode(*m, parsed_mode)) {
-            error = "mode must be single_clip, blend_space_1d, blend_space_2d, or state_machine";
+            error = "mode must be single_clip, blend_space_1d, blend_space_2d, state_machine, or motion_matching";
             return false;
         }
         anim.mode = parsed_mode;
@@ -4769,6 +4788,44 @@ void append_weather_tools(Json& tools) {
         };
         return true;
     }
+#ifdef VCR_EDITOR_WHITEBOX
+    if (name == "editor.white_box.place") {
+        const auto shape = get_string(arguments, "shape");
+        if (!only_keys(arguments, {"shape", "base", "size", "tint", "rotation_degrees", "steps"}) ||
+            !shape || !copy_command_text(*shape, command.name, error, "shape") ||
+            !parse_vec3(arguments, "base", command.transform.translation)) {
+            error = "Expected a shape and a finite world-space base [x, y, z].";
+            return false;
+        }
+        if (arguments.contains("size")) {
+            if (!parse_vec3(arguments, "size", command.transform.scale)) {
+                error = "size must contain three finite dimensions in metres";
+                return false;
+            }
+            command.edit_mask |= McpCommand::edit_scale;
+        }
+        if (arguments.contains("tint")) {
+            glm::vec3 tint;
+            if (!parse_vec3(arguments, "tint", tint)) {
+                error = "tint must contain three finite RGB channels";
+                return false;
+            }
+            command.material.base_color = glm::vec4(tint, 1);
+            command.edit_mask |= McpCommand::edit_base_color;
+        }
+        const auto rotation = arguments.contains("rotation_degrees")
+            ? get_u32(arguments, "rotation_degrees", 0U, 270U) : std::optional{0U};
+        const auto steps = arguments.contains("steps") ? get_u32(arguments, "steps", 2U, 32U) : std::optional{8U};
+        if (!rotation || !steps || (arguments.contains("steps") && *shape != "stairs")) {
+            error = "Invalid rotation or step count. Only stairs accept steps.";
+            return false;
+        }
+        command.value = *rotation;
+        command.count = *steps;
+        command.type = McpCommandType::editor_place_white_box;
+        return true;
+    }
+#endif
     if (name == "editor.landscape.create_flat_ground") {
         if (!only_keys(arguments, {"name", "parent", "center", "width", "depth"}) ||
             !parse_optional_parent(arguments, command, false, error)) {

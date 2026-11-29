@@ -1360,6 +1360,11 @@ void NpcAiRuntimeSystem::update(
             }
         }
 
+        const auto animator = scene.animator(agent.node_id);
+        const bool match_motion = animator && animator->get().mode == AnimatorBlendMode::motion_matching;
+        const glm::vec3 previous_position = agent.position;
+        const float previous_yaw = agent.facing_yaw_degrees;
+
         // Handle active parabolic Off-Mesh Link traversal uninterrupted.
         if (agent.state == NpcFsmState::traverse_off_mesh_link) {
             agent.off_mesh_progress +=
@@ -1408,7 +1413,9 @@ void NpcAiRuntimeSystem::update(
                     world_matrix_from_pos_rot_scale(
                         agent.position, rot, agent.base_scale));
             }
-            if (animators != nullptr && scene.has_animator(agent.node_id)) {
+            if (animators && match_motion) {
+                animators->set_preview(agent.node_id, npc.jump_clip_view(), false, t * agent.off_mesh_duration, false);
+            } else if (animators && animator) {
                 animators->set_param_override(agent.node_id, 1.0F, 0.5F);
             }
             continue;
@@ -1904,7 +1911,16 @@ void NpcAiRuntimeSystem::update(
         }
         (void)component_detail::set_fixed_cstr(agent.active_clip, next_clip);
 
-        if (animators != nullptr && scene.has_animator(agent.node_id)) {
+        if (animators && match_motion) {
+            if (agent.state == NpcFsmState::attack || started_off_mesh) {
+                animators->set_preview(agent.node_id, next_clip, false, agent.state_timer, false);
+            } else {
+                if (animators->has_active_preview(agent.node_id)) animators->clear_preview(agent.node_id);
+                const float turn = glm::radians(std::remainder(agent.facing_yaw_degrees - previous_yaw, 360.0F));
+                animators->set_param_override(agent.node_id, dist_xz(agent.position, previous_position) / dt,
+                                              turn / dt);
+            }
+        } else if (animators && animator) {
             animators->set_param_override(agent.node_id, anim_speed_norm, 0.0F);
         }
 

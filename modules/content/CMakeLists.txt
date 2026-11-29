@@ -9,6 +9,7 @@ target_sources(vcr_engine PRIVATE
     model_lod.cpp
     png_encoder.cpp
     skeletal_animation.cpp
+    motion_matching.cpp
 )
 
 target_include_directories(vcr_engine SYSTEM PRIVATE

@@ -5,6 +5,13 @@ for %%I in ("%~dp0..") do set "VCR_ROOT=%%~fI"
 set "VCR_CONFIG=%~1"
 if not defined VCR_CONFIG set "VCR_CONFIG=Release"
 set "VCR_ASAN_FLAGS="
+set "VCR_COMPACT_FLAGS="
+if /I "%~2"=="--compact" (
+    if /I not "%VCR_CONFIG%"=="Debug" exit /b 2
+    set "VCR_COMPACT_FLAGS=-DVCR_COMPACT_DEBUG=ON"
+) else if /I "%VCR_CONFIG%"=="Debug" (
+    set "VCR_COMPACT_FLAGS=-DVCR_COMPACT_DEBUG=OFF"
+)
 
 if /I "%VCR_CONFIG%"=="Debug" (
     set "VCR_BUILD_DIR=%VCR_ROOT%\build\windows-debug"
@@ -69,6 +76,6 @@ if errorlevel 1 exit /b 1
     -DCMAKE_BUILD_TYPE="%VCR_CMAKE_BUILD_TYPE%" ^
     -DVCR_ENABLE_VALIDATION="%VCR_VALIDATION%" ^
     -DBUILD_TESTING=ON ^
-    %VCR_ASAN_FLAGS%
+    %VCR_COMPACT_FLAGS% %VCR_ASAN_FLAGS%
 
 exit /b %errorlevel%

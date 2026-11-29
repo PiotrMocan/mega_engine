@@ -164,7 +164,7 @@ struct CookedTextureLoadOptions {
 };
 
 // Loads an imported .vcrtexture.json and returns owned pixel or block data.
-// JPEG/PNG data is decoded with Assimp's pinned stb_image copy; OpenEXR is
+// JPEG/PNG data is decoded with pinned stb_image; OpenEXR is
 // decoded through pinned OpenEXR, including DWA-compressed normal maps.
 // Pre-cooked .vcrtex containers supply BC7/BC4 blocks and mip levels directly.
 // Every referenced path remains beneath asset_root and symbolic links are

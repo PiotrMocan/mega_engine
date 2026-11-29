@@ -744,6 +744,7 @@ enum class AnimatorBlendMode : std::uint8_t {
     blend_space_1d = 1U,
     blend_space_2d = 2U,
     state_machine = 3U,
+    motion_matching = 4U,
 };
 
 [[nodiscard]] inline std::string_view to_token(
@@ -753,6 +754,7 @@ enum class AnimatorBlendMode : std::uint8_t {
     case AnimatorBlendMode::blend_space_1d: return "blend_space_1d";
     case AnimatorBlendMode::blend_space_2d: return "blend_space_2d";
     case AnimatorBlendMode::state_machine: return "state_machine";
+    case AnimatorBlendMode::motion_matching: return "motion_matching";
     }
     return "unknown";
 }
@@ -770,6 +772,10 @@ enum class AnimatorBlendMode : std::uint8_t {
     }
     if (token == "blend_space_2d") {
         out = AnimatorBlendMode::blend_space_2d;
+        return true;
+    }
+    if (token == "motion_matching") {
+        out = AnimatorBlendMode::motion_matching;
         return true;
     }
     if (token == "state_machine") {

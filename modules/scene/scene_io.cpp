@@ -1423,12 +1423,12 @@ bool load_scene_file(
                 }
                 if (pbr.contains("model")) {
                     if (!pbr["model"].is_string()) {
-                        error = "Scene PBR model must be standard, unlit, or subsurface.";
+                        error = "Expected a scene primitive material model token.";
                         return false;
                     }
                     const auto model = parse_material_model(pbr["model"].get_ref<const std::string&>());
                     if (!model || *model == MaterialModel::gpu_grass) {
-                        error = "Scene PBR model must be standard, unlit, or subsurface.";
+                        error = "Unsupported scene primitive material model.";
                         return false;
                     }
                     material.model = *model;
