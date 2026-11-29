@@ -72,7 +72,9 @@ struct SplitMix64 {
 
 struct HeadColliderSdf {
     static constexpr std::uint32_t longitude_count = 72U;
-    static constexpr std::uint32_t latitude_count = 37U;
+    static constexpr std::uint32_t equator = 18U;
+    static constexpr std::uint32_t neck_rows = 32U;
+    static constexpr std::uint32_t latitude_count = equator + neck_rows + 1U;
     // Bounded radial contact proxy baked from the morphed mesh, never updated per frame.
     std::array<float, longitude_count * latitude_count> surface_radius{};
     float surface_min_y = 0.0F;
@@ -95,13 +97,20 @@ struct HeadColliderSdf {
     float shoulder_radius = 0.082F;
 };
 
+// Horizontal rings can follow the neck without projecting a downward ray
+// through the jaw and out at the collar. The upper hemisphere meets them at the equator.
+glm::vec3 neck_ring_center(const HeadColliderSdf& c, float y) noexcept {
+    const float blend = smoothstep_local(c.cranium_center.y - y, 0.F, c.cranium_center.y - c.neck_bot.y);
+    const glm::vec3 center = glm::mix(c.cranium_center, c.neck_bot, blend);
+    return {center.x, y, center.z};
+}
+
 [[nodiscard]] HeadColliderSdf build_head_collider(const CharacterGroomInputs& in) noexcept {
     HeadColliderSdf c{};
     const float s = std::clamp(in.head_scale, 0.72F, 1.45F);
     c.head_scale = s;
     const glm::vec3 eye_mid = 0.5F * (in.eye_l + in.eye_r);
     const float eye_span = glm::length(in.eye_l - in.eye_r);
-    c.surface_min_y = eye_mid.y - 0.045F * s;
 
     // Infer tight inscribed cranial radii from actual scalp vertices so collider never balloons roots
     float min_x = 1.0e6F;
@@ -111,7 +120,7 @@ struct HeadColliderSdf {
     float max_y = -1.0e6F;
     if (!in.scalp_triangles.empty() && !in.body_positions.empty()) {
         for (const auto& tri : in.scalp_triangles) {
-            for (const std::uint16_t vid : tri) {
+            for (const auto vid : tri) {
                 if (vid < in.body_positions.size()) {
                     const glm::vec3& p = in.body_positions[vid];
                     min_x = std::min(min_x, p.x);
@@ -147,6 +156,7 @@ struct HeadColliderSdf {
 
     c.neck_top = in.head_center + glm::vec3(0.0F, -0.025F * s, -0.008F * s);
     c.neck_bot = in.neck_center + glm::vec3(0.0F, -0.075F * s, -0.012F * s);
+    c.surface_min_y = c.neck_bot.y;
     c.neck_radius = (in.gender == CharacterGender::male ? 0.058F : 0.050F) * s;
 
     c.ear_l = glm::vec3(eye_mid.x + skull_w * 1.02F, eye_mid.y - 0.020F * s, in.head_center.z + 0.008F * s);
@@ -162,40 +172,42 @@ struct HeadColliderSdf {
     c.shoulder_radius = 0.080F * s;
     const auto& surface_triangles = in.head_triangles.empty() ? in.scalp_triangles : in.head_triangles;
     if (in.hair_style != HairStyle::bald && in.hair_style != HairStyle::hood) {
-        for (std::uint32_t lat = 0U; lat < HeadColliderSdf::latitude_count; ++lat) {
-            const float theta = glm::pi<float>() * static_cast<float>(lat) /
-                static_cast<float>(HeadColliderSdf::latitude_count - 1U);
-            for (std::uint32_t lon = 0U; lon < HeadColliderSdf::longitude_count; ++lon) {
-                const float phi = glm::two_pi<float>() * static_cast<float>(lon) /
-                    static_cast<float>(HeadColliderSdf::longitude_count);
-                const glm::vec3 direction(std::sin(theta) * std::cos(phi), std::cos(theta),
-                    std::sin(theta) * std::sin(phi));
-                float radius = 0.0F;
-                for (const auto& tri : surface_triangles) {
-                    if (tri[0] >= in.body_positions.size() || tri[1] >= in.body_positions.size() ||
-                        tri[2] >= in.body_positions.size()) {
-                        continue;
-                    }
-                    const glm::vec3& a = in.body_positions[tri[0]];
-                    const glm::vec3 e1 = in.body_positions[tri[1]] - a;
-                    const glm::vec3 e2 = in.body_positions[tri[2]] - a;
-                    const glm::vec3 h = glm::cross(direction, e2);
+        std::array<glm::vec3, HeadColliderSdf::longitude_count> horizontal{};
+        for (std::uint32_t lon = 0; lon < horizontal.size(); ++lon) {
+            const float phi = glm::two_pi<float>() * static_cast<float>(lon) / static_cast<float>(horizontal.size());
+            horizontal[lon] = {std::cos(phi), 0.F, std::sin(phi)};
+        }
+        for (std::uint32_t row = 0; row < HeadColliderSdf::latitude_count; ++row) {
+            const bool upper = row < HeadColliderSdf::equator;
+            const float theta = glm::half_pi<float>() * static_cast<float>(row) / HeadColliderSdf::equator;
+            const float ring_t = upper ? 0.F : static_cast<float>(row - HeadColliderSdf::equator) / HeadColliderSdf::neck_rows;
+            const glm::vec3 origin = neck_ring_center(c, glm::mix(c.cranium_center.y, c.surface_min_y, ring_t));
+            std::array<glm::vec3, HeadColliderSdf::longitude_count> directions{};
+            for (std::size_t lon = 0; lon < directions.size(); ++lon) {
+                directions[lon] = upper ? horizontal[lon] * std::sin(theta) + glm::vec3(0.F, std::cos(theta), 0.F)
+                                        : horizontal[lon];
+            }
+            for (const auto& tri : surface_triangles) {
+                if (tri[0] >= in.body_positions.size() || tri[1] >= in.body_positions.size() ||
+                    tri[2] >= in.body_positions.size()) continue;
+                const auto& a = in.body_positions[tri[0]];
+                const auto& b = in.body_positions[tri[1]];
+                const auto& v2 = in.body_positions[tri[2]];
+                if ((std::max)({a.y, b.y, v2.y}) < origin.y || (!upper && (std::min)({a.y, b.y, v2.y}) > origin.y)) continue;
+                const glm::vec3 e1 = b - a, e2 = v2 - a;
+                const glm::vec3 d = origin - a, q = glm::cross(d, e1);
+                const float numerator = glm::dot(e2, q);
+                for (std::size_t lon = 0; lon < directions.size(); ++lon) {
+                    const glm::vec3 h = glm::cross(directions[lon], e2);
                     const float det = glm::dot(e1, h);
-                    if (std::abs(det) < 1.0e-10F) {
-                        continue;
-                    }
-                    const glm::vec3 d = c.cranium_center - a;
+                    if (std::abs(det) < 1.0e-10F) continue;
                     const float u = glm::dot(d, h) / det;
-                    const glm::vec3 q = glm::cross(d, e1);
-                    const float v = glm::dot(direction, q) / det;
+                    const float v = glm::dot(directions[lon], q) / det;
                     if (u >= -1.0e-5F && v >= -1.0e-5F && u + v <= 1.00001F) {
-                        const float hit_distance = glm::dot(e2, q) / det;
-                        if (c.cranium_center.y + direction.y * hit_distance >= c.surface_min_y) {
-                            radius = std::max(radius, hit_distance);
-                        }
+                        auto& radius = c.surface_radius[row * directions.size() + lon];
+                        radius = std::max(radius, numerator / det);
                     }
                 }
-                c.surface_radius[lat * HeadColliderSdf::longitude_count + lon] = radius;
             }
         }
     }
@@ -203,24 +215,22 @@ struct HeadColliderSdf {
 }
 
 bool collide_head_surface(glm::vec3& p, const HeadColliderSdf& c, const float clearance) noexcept {
-    // A cranial radial field is not valid for hanging hair beside the jaw/neck:
-    // downward rays can exit far away at the neck base and incorrectly flare the hem.
-    if (p.y < c.surface_min_y) {
-        return false;
-    }
-    const glm::vec3 d = p - c.cranium_center;
+    if (p.y < c.surface_min_y) return false;
+    const bool upper = p.y >= c.cranium_center.y;
+    const glm::vec3 origin = upper ? c.cranium_center : neck_ring_center(c, p.y);
+    const glm::vec3 d = p - origin;
     const float distance = glm::length(d);
-    if (distance < 1.0e-6F) {
-        return false;
-    }
+    if (distance < 1.0e-6F) return false;
     const glm::vec3 direction = d / distance;
     const float longitude = (std::atan2(direction.z, direction.x) + glm::two_pi<float>()) *
         (static_cast<float>(HeadColliderSdf::longitude_count) / glm::two_pi<float>());
-    const float latitude = std::acos(std::clamp(direction.y, -1.0F, 1.0F)) *
-        (static_cast<float>(HeadColliderSdf::latitude_count - 1U) / glm::pi<float>());
+    const float latitude = upper
+        ? std::acos(std::clamp(direction.y, 0.F, 1.F)) * (HeadColliderSdf::equator / glm::half_pi<float>())
+        : HeadColliderSdf::equator + HeadColliderSdf::neck_rows *
+            ((c.cranium_center.y - p.y) / (c.cranium_center.y - c.surface_min_y));
     const auto lon0 = static_cast<std::uint32_t>(longitude) % HeadColliderSdf::longitude_count;
     const auto lon1 = (lon0 + 1U) % HeadColliderSdf::longitude_count;
-    const auto lat0 = std::min(static_cast<std::uint32_t>(latitude), HeadColliderSdf::latitude_count - 2U);
+    const std::size_t lat0 = std::min(static_cast<std::uint32_t>(latitude), HeadColliderSdf::latitude_count - 2U);
     const float u = longitude - std::floor(longitude);
     const float v = latitude - static_cast<float>(lat0);
     const float r00 = c.surface_radius[lat0 * HeadColliderSdf::longitude_count + lon0];
@@ -234,7 +244,7 @@ bool collide_head_surface(glm::vec3& p, const HeadColliderSdf& c, const float cl
     // Covers proxy interpolation error on the cranial surface; roots remain separately pinned to triangles.
     const float target = radius + clearance + 0.0006F * c.head_scale;
     if (distance < target) {
-        p = c.cranium_center + direction * target;
+        p = origin + direction * target;
     }
     return true;
 }
@@ -297,17 +307,19 @@ void collide_scalp_strand_point(
         push_out_capsule(p, col.back_shoulder_l, col.back_shoulder_r, col.shoulder_radius + clearance);
     }
     // Ear pinna tucking: push hair gently up & behind ears rather than slicing through helix
-    const float ear_lat = (hair_style == HairStyle::short_crop) ? 0.05F : 0.26F;
-    for (const glm::vec3& ear : {col.ear_l, col.ear_r}) {
-        const glm::vec3 d = p - ear;
-        const float dist = glm::length(d);
-        const float min_r = col.ear_radius + clearance;
-        if (dist < min_r) {
-            glm::vec3 away = dist > 1.0e-5F ? (d / dist) : glm::vec3(ear.x >= 0.0F ? 1.0F : -1.0F, 0.0F, -0.4F);
-            away.z -= 0.45F; // bias behind ear rather than across cheek
-            away.x += (ear.x >= 0.0F ? ear_lat : -ear_lat);
-            away = safe_normalize(away, glm::vec3(0.0F, 0.0F, -1.0F));
-            p = ear + away * min_r;
+    if (!mesh_contact || hair_style != HairStyle::short_crop) {
+        const float ear_lat = (hair_style == HairStyle::short_crop) ? 0.05F : 0.26F;
+        for (const glm::vec3& ear : {col.ear_l, col.ear_r}) {
+            const glm::vec3 d = p - ear;
+            const float dist = glm::length(d);
+            const float min_r = col.ear_radius + clearance;
+            if (dist < min_r) {
+                glm::vec3 away = dist > 1.0e-5F ? (d / dist) : glm::vec3(ear.x >= 0.0F ? 1.0F : -1.0F, 0.0F, -0.4F);
+                away.z -= 0.45F;
+                away.x += (ear.x >= 0.0F ? ear_lat : -ear_lat);
+                away = safe_normalize(away, glm::vec3(0.0F, 0.0F, -1.0F));
+                p = ear + away * min_r;
+            }
         }
     }
     // Keep scalp strands out of the central ocular/nasal/oral face aperture, cheeks, and anterior throat
@@ -333,25 +345,6 @@ void collide_scalp_strand_point(
         }
     }
     collide_head_surface(p, col, clearance);
-}
-
-void enforce_short_crop_forehead_keepout(
-    glm::vec3& p,
-    const CharacterGroomInputs& in,
-    const HeadColliderSdf& col) noexcept {
-    const float s = col.head_scale;
-    const float x_rel = std::abs(p.x - col.cranium_center.x);
-    const float z_gate = col.eye_l.z + (0.006F - 0.40F * (x_rel / std::max(0.01F, s))) * s;
-    const float lat_w = 1.0F - smoothstep_local(x_rel, 0.048F * s, 0.066F * s);
-    if (lat_w > 0.001F && p.z > z_gate && p.y > in.eye_l.y + 0.008F * s) {
-        const float recess =
-            0.007F * std::exp(-std::pow((x_rel - 0.036F * s) / (0.015F * s), 2.0F));
-        const float fh_y = in.eye_l.y + (0.053F + recess) * s;
-        const float min_fh_y = glm::mix(in.eye_l.y + 0.012F * s, fh_y, lat_w);
-        if (p.y < min_fh_y) {
-            p.y = min_fh_y;
-        }
-    }
 }
 
 [[nodiscard]] CookedSkinVertex interpolate_skin(
@@ -629,7 +622,7 @@ struct RootTriangleSample {
 };
 
 void build_weighted_triangle_cdf(
-    std::span<const std::array<std::uint16_t, 3U>> tris,
+    std::span<const std::array<std::uint32_t, 3U>> tris,
     std::span<const glm::vec3> positions,
     std::vector<double>& cdf_out) {
     cdf_out.clear();
@@ -651,7 +644,7 @@ void build_weighted_triangle_cdf(
 }
 
 [[nodiscard]] RootTriangleSample sample_triangle_surface(
-    std::span<const std::array<std::uint16_t, 3U>> tris,
+    std::span<const std::array<std::uint32_t, 3U>> tris,
     std::span<const double> cdf,
     std::span<const glm::vec3> positions,
     std::span<const CookedSkinVertex> skin,
@@ -799,15 +792,16 @@ void generate_scalp_groom(
     for (auto& normal : scalp_normals) {
         normal = safe_normalize(normal, glm::vec3(0.0F, 1.0F, 0.0F));
     }
-    const auto growth_weight = [&](const glm::vec3& p) noexcept {
-        return character_scalp_growth_weight(p, in.gender, in.head_center,
-            0.5F * (in.eye_l.y + in.eye_r.y), in.neck_center.y, s);
+    const auto growth_weight = [&](const RootTriangleSample& root) noexcept {
+        if (glm::dot(root.normal, root.pos - head_c) <= 0.F) return 0.F;
+        return character_scalp_growth_weight(root.pos, in.gender, in.head_center,
+            0.5F * (in.eye_l.y + in.eye_r.y), in.neck_center.y, in.head_scale);
     };
     const auto sample_scalp_root = [&]() {
         for (std::uint32_t attempt = 0U; attempt < 64U; ++attempt) {
             const RootTriangleSample root = sample_triangle_surface(
                 in.scalp_triangles, cdf, in.body_positions, in.body_skin, rng, scalp_normals);
-            if (root.valid && rng.next_float() < growth_weight(root.pos)) {
+            if (root.valid && rng.next_float() < growth_weight(root)) {
                 return root;
             }
         }
@@ -918,21 +912,6 @@ void generate_scalp_groom(
             }
         }
 
-        if (in.hair_style == HairStyle::short_crop &&
-            std::abs(root.pos.x - head_c.x) > 0.046F * s &&
-            root.pos.y < in.eye_l.y + 0.030F * s &&
-            root.pos.z > head_c.z + 0.022F * s) {
-            for (int retry = 0; retry < 12; ++retry) {
-                const RootTriangleSample cand = sample_scalp_root();
-                if (cand.valid && (std::abs(cand.pos.x - head_c.x) <= 0.046F * s ||
-                    cand.pos.y >= in.eye_l.y + 0.030F * s ||
-                    cand.pos.z <= head_c.z + 0.022F * s)) {
-                    root = cand;
-                    break;
-                }
-            }
-        }
-
         // Mohawk concentrates 78% of clumps into the sagittal ridge and trims side fades tight
         const bool in_crest = std::abs(root.pos.x - head_c.x) < 0.030F * s;
         if (in.hair_style == HairStyle::mohawk && !in_crest && (cidx % 5U != 0U)) {
@@ -951,8 +930,7 @@ void generate_scalp_groom(
         g.skin = root.skin;
         g.is_pony_tail = false;
 
-        // Sink root 0.4 mm into scalp skin to completely prevent root float cracks
-        const glm::vec3 start = root.pos - root.normal * 0.0004F;
+        const glm::vec3 start = root.pos;
         g.pts[0] = start;
 
         // Wide interlocking parting across crown (zero bald central ditch)
@@ -991,7 +969,7 @@ void generate_scalp_groom(
         float length_m = 0.045F * s;
         if (in.hair_style == HairStyle::short_crop) {
             length_m = glm::mix(
-                0.0070F,
+                0.012F,
                 0.026F + 0.009F * std::max(0.0F, front_factor),
                 short_top_blend) * s * rng.next_float(0.92F, 1.08F);
             g.half_w = 0.00068F * s;
@@ -1134,9 +1112,6 @@ void generate_scalp_groom(
                 : 0.0008F;
             const float guide_side = (in.hair_style == HairStyle::bob) ? sweep_dir : side_sign;
             collide_scalp_strand_point(cur, col, extra_clear, in.hair_style, guide_side);
-            if (in.hair_style == HairStyle::short_crop) {
-                enforce_short_crop_forehead_keepout(cur, in, col);
-            }
             if (in.hair_style == HairStyle::bob && cur.y < bob_hem_y - 0.008F * s) {
                 cur.y = bob_hem_y - 0.008F * s;
             }
@@ -1239,18 +1214,13 @@ void generate_scalp_groom(
 
     auto emit_interpolated_follicle = [&](const RootTriangleSample& foll) {
         if (!foll.valid) return;
-        const float growth = growth_weight(foll.pos);
+        const float growth = growth_weight(foll);
         if (rng.next_float() >= growth) {
             return;
         }
         const float abs_rx = std::abs(foll.pos.x - head_c.x);
         float temple_mask = 0.0F;
         if (in.hair_style == HairStyle::short_crop) {
-            if (abs_rx > 0.052F * s &&
-                foll.pos.y < in.eye_l.y + 0.006F * s &&
-                foll.pos.z > head_c.z + 0.026F * s) {
-                return;
-            }
             const float temple_lat = smoothstep_local(abs_rx, 0.044F * s, 0.066F * s);
             const float temple_low = 1.0F - smoothstep_local(foll.pos.y - in.eye_l.y, 0.004F * s, 0.028F * s);
             const float temple_fwd = smoothstep_local(foll.pos.z - head_c.z, -0.015F * s, 0.030F * s);
@@ -1314,7 +1284,7 @@ void generate_scalp_groom(
             w[slot] *= inv_sum;
         }
 
-        const glm::vec3 foll_root = foll.pos - foll.normal * 0.0004F;
+        const glm::vec3 foll_root = foll.pos;
         strand_pts[0] = foll_root;
 
         float bob_y_scale = 1.0F;
@@ -1338,6 +1308,15 @@ void generate_scalp_groom(
         const float len_scale = (in.hair_style == HairStyle::short_crop)
             ? glm::mix(1.0F, 0.66F, temple_mask) * glm::mix(0.50F, 1.0F, growth) * rng.next_float(0.92F, 1.08F)
             : ((in.hair_style == HairStyle::bob) ? 1.0F : rng.next_float(0.93F, 1.07F));
+        // Guide offsets from opposite sides of the ear follow different surfaces.
+        // Comb sideburn stubble along its own skin tangent instead.
+        glm::vec3 temple_delta{};
+        if (temple_mask > 0.F) {
+            const glm::vec3 temple_flow(0.F, -1.F, -0.18F);
+            temple_delta = safe_normalize(temple_flow - foll.normal * glm::dot(temple_flow, foll.normal),
+                temple_flow) * (0.012F * s * settings.length);
+        }
+        const float max_segment = glm::mix(0.060F * s, 0.0045F * s * settings.length, temple_mask);
 
         glm::vec3 d1(0.0F);
         for (std::uint32_t slot = 0U; slot < top_cnt; ++slot) {
@@ -1378,6 +1357,7 @@ void generate_scalp_groom(
                 delta.y *= bob_y_scale;
                 delta.x *= 0.90F;
             } else {
+                if (temple_mask > 0.F) delta = glm::mix(delta, temple_delta * tk, temple_mask);
                 delta *= len_scale;
             }
             const float wave = is_flyaway ? (std::sin(tk * 6.5F + sp_ang) * 0.0005F * s) : 0.0F;
@@ -1388,9 +1368,6 @@ void generate_scalp_groom(
                 ? (0.0010F + 0.0018F * smoothstep_local(tk, 0.15F, 0.85F))
                 : 0.0008F;
             collide_scalp_strand_point(cur, col, extra_clear, in.hair_style, foll_side_sign);
-            if (in.hair_style == HairStyle::short_crop) {
-                enforce_short_crop_forehead_keepout(cur, in, col);
-            }
             if (in.hair_style == HairStyle::bob && cur.y < foll_hem_y - 0.008F * s) {
                 cur.y = foll_hem_y - 0.008F * s;
             }
@@ -1408,7 +1385,7 @@ void generate_scalp_groom(
             }
             const glm::vec3 seg_d = cur - strand_pts[k - 1U];
             const float seg_l = glm::length(seg_d);
-            if (seg_l > 0.060F * s || !std::isfinite(seg_l)) {
+            if (seg_l > max_segment || !std::isfinite(seg_l)) {
                 // A keepout correction must not become a long visible spike or be clipped back into skin.
                 return;
             }
@@ -1430,7 +1407,7 @@ void generate_scalp_groom(
             base_hw = 0.00118F * s;
         } else if (in.hair_style == HairStyle::short_crop) {
             // A cropped hairline transitions from fine, short fibers into full locks.
-            base_hw = glm::mix(0.00019F, 0.00049F, growth) * glm::mix(1.0F, 0.72F, temple_mask) * s;
+            base_hw = glm::mix(0.00019F, 0.00055F, growth) * glm::mix(1.0F, 0.72F, temple_mask) * s;
         } else if (in.hair_style == HairStyle::mohawk) {
             base_hw = (in_crest ? 0.00105F : 0.00072F) * s;
         } else if (in.hair_style == HairStyle::spiky) {
@@ -1441,7 +1418,8 @@ void generate_scalp_groom(
 
         const float twist_step = rng.next_float(0.30F, 0.32F);
         const float phase = -0.5F * static_cast<float>(segs) * twist_step + rng.next_float(-0.42F, 0.42F);
-        const float len_w = base_hw * settings.width * rng.next_float(0.84F, 1.16F);
+        const float edge_width = in.hair_style == HairStyle::short_crop ? 1.F : glm::mix(0.35F, 1.F, growth);
+        const float len_w = base_hw * edge_width * settings.width * rng.next_float(0.84F, 1.16F);
         emit_twisted_ribbon_strand(
             strand_pts, cid, len_w, guides[chosen_g].tip_scale, phase, twist_step,
             head_c, foll.skin, nullptr, out);
@@ -1908,7 +1886,7 @@ void generate_beard_groom(
         const glm::vec3 bitang = safe_normalize(glm::cross(sample.normal, base_tang), glm::vec3(1.0F, 0.0F, 0.0F));
         const glm::vec3 tang = safe_normalize(base_tang + bitang * rng.next_float(-0.39F, 0.39F), base_tang);
 
-        pts[0] = sample.pos - sample.normal * (0.00015F * fiber_s);
+        pts[0] = sample.pos;
         for (std::size_t k = 1U; k < 3U; ++k) {
             const float tk = 0.5F * static_cast<float>(k);
             const float out_arch = 0.16F * tk * (1.30F - 0.50F * tk);
@@ -1996,50 +1974,19 @@ float character_scalp_growth_weight(
     const float eye_y,
     const float neck_y,
     const float hs) noexcept {
-    const float abs_x = std::abs(pos.x - head_c.x);
-    // Exclude full outer ear pinna bounds
-    if (abs_x > 0.0645F * hs &&
-        pos.y > eye_y - 0.052F * hs &&
-        pos.y < eye_y + 0.016F * hs &&
-        pos.z > head_c.z - 0.032F * hs &&
-        pos.z < head_c.z + 0.044F * hs) {
-        return 0.0F;
-    }
-    // Exclude lower cheek/jaw/neck below ear lobe
-    if (pos.y < eye_y - 0.052F * hs &&
-        (pos.z > head_c.z - 0.006F * hs || abs_x > 0.055F * hs)) {
-        return 0.0F;
-    }
-
-    const float front_z = head_c.z + 0.020F * hs;
-    const float nape_w = smoothstep_local(pos.y, neck_y + 0.038F * hs, neck_y + 0.056F * hs);
-
-    float cap_w = nape_w;
-    if (pos.z > front_z) {
-        const float blend_front = smoothstep_local(pos.z, front_z, front_z + 0.016F * hs);
-        float trichion_y = eye_y + 0.056F * hs;
-        if (gender == CharacterGender::female) {
-            const float x_norm = std::clamp(abs_x / (0.055F * hs), 0.0F, 1.2F);
-            trichion_y = eye_y + (0.054F + 0.004F * x_norm * x_norm) * hs;
-        } else {
-            const float temple_recess =
-                std::exp(-std::pow((abs_x - 0.036F * hs) / (0.015F * hs), 2.0F));
-            trichion_y = eye_y + (0.053F + 0.008F * temple_recess) * hs;
-        }
-        const float frontal_w = smoothstep_local(pos.y, trichion_y, trichion_y + 0.008F * hs);
-        const float temple_arch_y = glm::mix(
-            eye_y + 0.026F * hs,
-            eye_y - 0.002F * hs,
-            smoothstep_local(abs_x, 0.050F * hs, 0.064F * hs));
-        const float temple_w = smoothstep_local(pos.y, temple_arch_y, temple_arch_y + 0.009F * hs);
-        const float side_blend = smoothstep_local(abs_x, 0.047F * hs, 0.063F * hs);
-        const float front_profile = glm::mix(frontal_w, temple_w, side_blend);
-        cap_w = glm::mix(nape_w, front_profile, blend_front);
-    } else if (abs_x >= 0.054F * hs && pos.z > head_c.z - 0.012F * hs) {
-        const float temple_w = smoothstep_local(pos.y, eye_y - 0.006F * hs, eye_y + 0.006F * hs);
-        cap_w = (std::min)(cap_w, temple_w);
-    }
-    return std::clamp(cap_w, 0.0F, 1.0F);
+    const float z = (pos.z - head_c.z) / hs;
+    const float x = std::abs(pos.x - head_c.x) / hs;
+    // Follow the occiput up and over the helix, then down to the sideburn
+    // just in front of the ear. Heights are relative to the eye landmarks.
+    const float nape = std::max(-0.070F, (neck_y - eye_y) / hs + 0.050F);
+    const float over_ear = glm::mix(nape, 0.020F, smoothstep_local(z, -0.072F, -0.019F));
+    const float sideburn = glm::mix(over_ear, -0.012F, smoothstep_local(z, 0.012F, 0.036F));
+    const float recess = gender == CharacterGender::male
+        ? 0.008F * std::exp(-std::pow((x - 0.038F) / 0.017F, 2.F))
+        : 0.004F * smoothstep_local(x, 0.020F, 0.055F);
+    const float forehead = 0.054F + recess;
+    const float hairline = glm::mix(sideburn, forehead, smoothstep_local(z, 0.036F, 0.080F));
+    return smoothstep_local((pos.y - eye_y) / hs, hairline, hairline + 0.009F);
 }
 
 CharacterStrandGroomMesh build_character_strand_groom_mesh(

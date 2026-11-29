@@ -81,12 +81,13 @@ Slider changes rebuild the preview on release. Lower density reduces emitted sca
 brows, lashes and beard retain their own budgets and deterministic random streams.
 Settings are finite-checked and clamped when loading/cooking; they do not add per-frame work.
 
-Scalp roots and the skin's follicle shadow use the same continuous anatomical mask, including
-forehead/ear exclusions. Boundary triangles are sampled per follicle. Area-weighted root normals
+Scalp and beard roots attach to the subdivided skin after sculpting. Scalp density fades
+at the forehead, temples, ear arches and nape. Exposed scalp keeps the character's skin tone,
+including between sparse strands. Boundary triangles are sampled per follicle. Area-weighted root normals
 and four integration substeps per guide segment reduce polygon-shaped growth patches and large
 collision jumps. The emitted segment count is unchanged; the bob allocates more of its samples
-near the curved roots. A bounded 72×37 radial contact field is built from the morphed cranial mesh
-at generation time, with analytic fallbacks for open surfaces and the jaw/neck. It is an approximate
+near the curved roots. A 72×51 contact field follows the upper skull and horizontal sections
+of the jaw and neck, with analytic fallbacks for open surfaces. It is an approximate
 cranial collision proxy, not full body strand simulation. Collision corrections no longer accumulate
 down a strand, and interpolation never crosses bob part groups or mohawk crest/side groups.
 

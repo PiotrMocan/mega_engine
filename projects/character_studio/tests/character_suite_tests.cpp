@@ -615,11 +615,19 @@ bool test_groom_root_masks_controls_and_region_stability() {
     in.eye_r = {-0.03F, 1.62F, 0.08F};
     in.crown_y = 1.72F;
     in.chin_y = 1.49F;
-    in.body_positions = positions;
-    in.body_skin = skin;
+    in.body_positions.assign(positions.begin(), positions.end());
+    in.body_skin.assign(skin.begin(), skin.end());
     VCR_EXPECT(vcr::character_scalp_growth_weight({0.08F, 1.61F, 0.03F}, in.gender,
         in.head_center, in.eye_l.y, in.neck_center.y, in.head_scale) == 0.0F,
         "Anterior ear surface must not receive scalp roots");
+    const auto growth = [&](float y, float z) {
+        return vcr::character_scalp_growth_weight({0.05F, in.eye_l.y + y, z}, in.gender,
+            in.head_center, in.eye_l.y, in.neck_center.y, in.head_scale);
+    };
+    VCR_EXPECT(growth(-0.080F, -0.06F) == 0.F && growth(-0.040F, -0.016F) == 0.F,
+        "Keep the neck and skin behind the earlobe clear");
+    VCR_EXPECT(growth(-0.040F, -0.078F) > 0.99F && growth(0.002F, 0.036F) > 0.99F,
+        "Preserve the lower occiput and the sideburn in front of the ear");
     in.scalp_triangles = {{65535U, 1U, 2U}, {0U, 0U, 0U}, {0U, 1U, 2U},
         {3U, 4U, 5U}, {6U, 7U, 8U}, {9U, 10U, 11U}};
     in.landmark_chains[4] = {12U, 13U, 14U};
@@ -1579,6 +1587,55 @@ bool test_anatomical_rig_and_human_locomotion_biomechanics() {
     const vcr::CookedSkeletonAsset& skel,
     const std::size_t bone_idx) noexcept {
     return glm::vec3(glm::inverse(skel.bones[bone_idx].inverse_bind_matrix)[3]);
+}
+
+bool test_scalp_attachment_and_exposed_skin() {
+    for (const auto gender : {vcr::CharacterGender::female, vcr::CharacterGender::male}) {
+        auto pkg = vcr::make_default_character_package("hairline", "Hairline");
+        pkg.body.gender = gender;
+        pkg.wardrobe.hair_style = vcr::HairStyle::short_crop;
+        pkg.wardrobe.groom.density = 0.25F;
+        pkg.sculpt_strokes.push_back({.local_center = {0.F, pkg.body.height_meters, 0.F},
+            .radius = 0.12F, .strength = 0.6F, .mirror_x = false});
+        auto mesh = vcr::build_character_mesh(pkg);
+        const auto* hair = find_submesh_by_name(mesh, "hair");
+        const auto* skin = find_submesh_by_name(mesh, "skin");
+        VCR_EXPECT(hair && skin, "Expected groom and skin on both templates");
+        const auto eye = skeleton_bind_model_pos(mesh.skeleton, 43);
+        auto center = skeleton_bind_model_pos(mesh.skeleton, 6);
+        center.y = eye.y;
+        // Each short crop ribbon has five quads. Check a sample across the
+        // whole scalp, including the sculpted crown, against the visible skin.
+        std::vector<glm::vec3> roots;
+        for (std::uint32_t i = 0; i + 1U < hair->index_count; i += 30U * 23U) {
+            const auto& left = mesh.vertices[mesh.indices[hair->first_index + i]];
+            if (left.texcoord[0] >= 361.F) break; // First facial groom column.
+            const auto& right = mesh.vertices[mesh.indices[hair->first_index + i + 1]];
+            const auto& a = left.position;
+            const auto& b = right.position;
+            roots.push_back(0.5F * (glm::vec3(a[0], a[1], a[2]) + glm::vec3(b[0], b[1], b[2])));
+        }
+        VCR_EXPECT(roots.size() > 50, "Expected broad coverage for scalp attachment samples");
+        const auto skin_submesh = *skin;
+        mesh.submeshes = {skin_submesh};
+        const auto cropped = vcr::bake_character_textures(pkg, mesh, 128);
+        pkg.wardrobe.hair_style = vcr::HairStyle::bald;
+        const auto bald = vcr::bake_character_textures(pkg, mesh, 128);
+        VCR_EXPECT(cropped.size() == 1 && bald.size() == 1 &&
+            cropped[0].base_color_rgba == bald[0].base_color_rgba &&
+            cropped[0].metallic_roughness_rgba == bald[0].metallic_roughness_rgba,
+            "A hairstyle must preserve the scalp skin pigment, roughness and AO");
+        vcr::CharacterSurfacePicker picker;
+        std::string error;
+        VCR_EXPECT(picker.build(std::move(mesh), error), error);
+        for (const auto root : roots) {
+            const auto outward = glm::normalize(root - center);
+            const auto hit = picker.pick(root + 0.002F * outward, -outward, {});
+            VCR_EXPECT(hit && glm::length(hit->bind_position - root) < 0.00005F,
+                "A scalp root must lie on the visible, sculpted skin triangle");
+        }
+    }
+    return true;
 }
 
 [[nodiscard]] std::uint16_t dominant_bone_of(
@@ -2584,6 +2641,7 @@ bool test_production_wardrobe_geometry_materials_and_uv_isolation() {
 int main() {
     if (!test_skin_paint_across_uv_seams()) return 1;
     if (!test_animated_surface_picker()) return 1;
+    if (!test_scalp_attachment_and_exposed_skin()) return 10;
     if (!test_groom_root_masks_controls_and_region_stability()) {
         return 10;
     }

@@ -354,12 +354,19 @@ struct CharacterSubmeshBuild {
     PbrMaterial material{};
 };
 
+// Each rendered head/neck patch consists of four child triangles of a template face.
+struct CharacterHeadSkinPatch {
+    std::uint32_t template_first_index;
+    std::uint32_t mesh_first_index;
+};
+
 struct CharacterMeshBuildResult {
     CookedSkeletonAsset skeleton{};
     std::vector<CookedModelVertex> vertices{};
     std::vector<CookedSkinVertex> skin_vertices{};
     std::vector<std::uint32_t> indices{};
     std::vector<CharacterSubmeshBuild> submeshes{};
+    std::vector<CharacterHeadSkinPatch> head_skin_patches{};
     std::vector<std::uint8_t> vertex_paint_targets{};
     glm::vec3 bounds_min{0.0F};
     glm::vec3 bounds_max{0.0F};

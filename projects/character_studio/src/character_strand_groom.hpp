@@ -30,20 +30,20 @@ struct CharacterGroomInputs {
     float chin_y = 1.44F;
     float sole_y = 0.0F;
 
-    std::span<const glm::vec3> body_positions{};
-    std::span<const CookedSkinVertex> body_skin{};
+    std::vector<glm::vec3> body_positions{};
+    std::vector<CookedSkinVertex> body_skin{};
     // Ordered welded vertex indices on the body mesh (l_upper_lid, r_upper_lid,
     // l_lower_lid, r_lower_lid, l_brow, r_brow).
     std::array<std::vector<std::uint16_t>, 6U> landmark_chains{};
     // Welded scalp triangle vertex triples (already morphed) for cranial roots.
-    std::vector<std::array<std::uint16_t, 3U>> scalp_triangles{};
+    std::vector<std::array<std::uint32_t, 3U>> scalp_triangles{};
     // Complete head/neck surface for collision, including regions where roots are forbidden.
-    std::vector<std::array<std::uint16_t, 3U>> head_triangles{};
+    std::vector<std::array<std::uint32_t, 3U>> head_triangles{};
     // Welded jaw/cheek/chin triangle triples (already morphed) for beard roots.
-    std::vector<std::array<std::uint16_t, 3U>> beard_triangles{};
+    std::vector<std::array<std::uint32_t, 3U>> beard_triangles{};
 };
 
-// Shared by root placement and the skin's follicle shadow bake.
+// Probability of growth at a follicle on the outer head surface.
 [[nodiscard]] float character_scalp_growth_weight(
     const glm::vec3& position, CharacterGender gender,
     const glm::vec3& head_center, float eye_y, float neck_y, float head_scale) noexcept;

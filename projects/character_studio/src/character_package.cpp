@@ -3246,7 +3246,11 @@ void emit_clipped_template_part(
 [[nodiscard]] CharacterGroomInputs build_groom_inputs_from_template(
     const CharacterPackage& pkg,
     const HumanBaseTemplate& tpl,
-    const EvaluatedHumanTemplate& eval) {
+    const EvaluatedHumanTemplate& eval,
+    const std::span<const CharacterHeadSkinPatch> patches,
+    const std::span<const CookedModelVertex> vertices,
+    const std::span<const CookedSkinVertex> skin,
+    const std::span<const std::uint32_t> indices) {
     CharacterGroomInputs in{};
     in.gender = pkg.body.gender;
     in.hair_style = pkg.wardrobe.hair_style;
@@ -3261,24 +3265,17 @@ void emit_clipped_template_part(
     in.eye_r = eval.bones[44].model_pos;
     in.jaw_center = eval.bones[38].model_pos;
     in.mouth_center = 0.5F * (eval.bones[39].model_pos + eval.bones[40].model_pos);
+    // Preserve welded template IDs for the facial landmark chains. Append the rendered
+    // edge midpoints so follicles can sample the subdivided, sculpted skin itself.
     in.body_positions = eval.positions;
     in.body_skin = tpl.skin_weights;
     in.landmark_chains = tpl.landmark_chains;
 
     const TemplatePart& body_part = tpl.parts[part_body];
-    float crown_y = -1.0e6F;
-    float chin_y = 1.0e6F;
     float sole_y = 1.0e6F;
     for (const TemplateCorner& c : body_part.corners) {
-        const glm::vec3& p = eval.positions[c.vid];
-        sole_y = (std::min)(sole_y, p.y);
-        if (static_cast<TemplateRegion>(c.region) == TemplateRegion::head) {
-            crown_y = (std::max)(crown_y, p.y);
-            chin_y = (std::min)(chin_y, p.y);
-        }
+        sole_y = (std::min)(sole_y, eval.positions[c.vid].y);
     }
-    in.crown_y = (crown_y > -1.0e5F) ? crown_y : (in.head_center.y + 0.14F * in.head_scale);
-    in.chin_y = (chin_y < 1.0e5F) ? chin_y : (in.jaw_center.y - 0.04F * in.head_scale);
     in.sole_y = (sole_y < 1.0e5F) ? sole_y : 0.0F;
 
     const float eye_y = 0.5F * (in.eye_l.y + in.eye_r.y);
@@ -3293,90 +3290,62 @@ void emit_clipped_template_part(
         in.beard_triangles.reserve(1200U);
     }
 
-    for (std::size_t i = 0U; i + 2U < body_part.indices.size(); i += 3U) {
-        const std::uint32_t i0 = body_part.indices[i + 0U];
-        const std::uint32_t i1 = body_part.indices[i + 1U];
-        const std::uint32_t i2 = body_part.indices[i + 2U];
-        if (i0 >= body_part.corners.size() ||
-            i1 >= body_part.corners.size() ||
-            i2 >= body_part.corners.size()) {
-            continue;
-        }
-        const TemplateCorner& c0 = body_part.corners[i0];
-        const TemplateCorner& c1 = body_part.corners[i1];
-        const TemplateCorner& c2 = body_part.corners[i2];
-        const auto r0 = static_cast<TemplateRegion>(c0.region);
-        const auto r1 = static_cast<TemplateRegion>(c1.region);
-        const auto r2 = static_cast<TemplateRegion>(c2.region);
-
-        const glm::vec3 p_mid =
-            (eval.positions[c0.vid] + eval.positions[c1.vid] + eval.positions[c2.vid]) * (1.0F / 3.0F);
-
-        const bool all_head_or_neck =
-            (r0 == TemplateRegion::head || r0 == TemplateRegion::neck) &&
-            (r1 == TemplateRegion::head || r1 == TemplateRegion::neck) &&
-            (r2 == TemplateRegion::head || r2 == TemplateRegion::neck);
-        if (collect_scalp && all_head_or_neck) {
-            in.head_triangles.push_back({c0.vid, c1.vid, c2.vid});
-        }
-        if (collect_scalp && all_head_or_neck) {
-            const float hl_mid = character_scalp_growth_weight(
-                p_mid, pkg.body.gender, in.head_center, eye_y, in.neck_center.y, hs);
-            const float hl0 = character_scalp_growth_weight(
-                eval.positions[c0.vid], pkg.body.gender, in.head_center, eye_y, in.neck_center.y, hs);
-            const float hl1 = character_scalp_growth_weight(
-                eval.positions[c1.vid], pkg.body.gender, in.head_center, eye_y, in.neck_center.y, hs);
-            const float hl2 = character_scalp_growth_weight(
-                eval.positions[c2.vid], pkg.body.gender, in.head_center, eye_y, in.neck_center.y, hs);
-            // Keep boundary triangles; the continuous mask is evaluated at each actual root.
-            if ((std::max)({hl_mid, hl0, hl1, hl2}) > 0.001F) {
-                in.scalp_triangles.push_back({c0.vid, c1.vid, c2.vid});
+    const auto growth_weight = [&](const glm::vec3& p) noexcept {
+        return character_scalp_growth_weight(p, in.gender, in.head_center, eye_y, in.neck_center.y, hs);
+    };
+    std::unordered_map<std::uint32_t, std::uint32_t> midpoints;
+    float crown_y = std::numeric_limits<float>::lowest();
+    float chin_y = std::numeric_limits<float>::max();
+    for (const auto& patch : patches) {
+        const std::size_t source_first = patch.template_first_index;
+        const std::size_t skin_first = patch.mesh_first_index;
+        if (source_first + 2 >= body_part.indices.size() || skin_first + 11 >= indices.size()) continue;
+        std::array<std::uint32_t, 3> corners{}, edges{};
+        bool all_head = true;
+        // The first three children start at the original corners, followed by
+        // the midpoint of the outgoing edge. The fourth is the central triangle.
+        for (std::size_t k = 0; k < corners.size(); ++k) {
+            const auto& c = body_part.corners[body_part.indices[source_first + k]];
+            const auto vi = indices[skin_first + 3 * k];
+            const auto ei = indices[skin_first + 3 * k + 1];
+            if (vi >= vertices.size() || ei >= vertices.size() || vi >= skin.size() || ei >= skin.size()) {
+                throw std::runtime_error("Head patch references missing skin vertices");
             }
-        }
-
-        if (pkg.wardrobe.has_beard &&
-            r0 == TemplateRegion::head &&
-            r1 == TemplateRegion::head &&
-            r2 == TemplateRegion::head) {
-            const float max_vy = (std::max)({eval.positions[c0.vid].y, eval.positions[c1.vid].y, eval.positions[c2.vid].y});
-            const float min_vy = (std::min)({eval.positions[c0.vid].y, eval.positions[c1.vid].y, eval.positions[c2.vid].y});
-            const float max_vz = (std::max)({eval.positions[c0.vid].z, eval.positions[c1.vid].z, eval.positions[c2.vid].z});
-            if (min_vy < eye_y + 0.018F * hs &&
-                max_vy > in.chin_y - 0.016F * hs &&
-                max_vz > in.head_center.z - 0.012F * hs) {
-                in.beard_triangles.push_back({c0.vid, c1.vid, c2.vid});
+            const auto& p = vertices[vi].position;
+            corners[k] = c.vid;
+            in.body_positions[c.vid] = {p[0], p[1], p[2]};
+            all_head = all_head && static_cast<TemplateRegion>(c.region) == TemplateRegion::head;
+            const auto [it, added] = midpoints.try_emplace(ei, static_cast<std::uint32_t>(in.body_positions.size()));
+            if (added) {
+                const auto& m = vertices[ei].position;
+                in.body_positions.emplace_back(m[0], m[1], m[2]);
+                in.body_skin.push_back(skin[ei]);
             }
+            edges[k] = it->second;
         }
-    }
-
-    if (collect_scalp && in.scalp_triangles.empty()) {
-        for (std::size_t i = 0U; i + 2U < body_part.indices.size(); i += 3U) {
-            const std::uint32_t i0 = body_part.indices[i + 0U];
-            const std::uint32_t i1 = body_part.indices[i + 1U];
-            const std::uint32_t i2 = body_part.indices[i + 2U];
-            if (i0 >= body_part.corners.size() ||
-                i1 >= body_part.corners.size() ||
-                i2 >= body_part.corners.size()) {
-                continue;
+        const std::array children{
+            std::array{corners[0], edges[0], edges[2]}, std::array{corners[1], edges[1], edges[0]},
+            std::array{corners[2], edges[2], edges[1]}, edges};
+        for (const auto& tri : children) {
+            if (collect_scalp) in.head_triangles.push_back(tri);
+            if (!all_head) continue;
+            const auto& a = in.body_positions[tri[0]];
+            const auto& b = in.body_positions[tri[1]];
+            const auto& c = in.body_positions[tri[2]];
+            crown_y = (std::max)({crown_y, a.y, b.y, c.y});
+            chin_y = (std::min)({chin_y, a.y, b.y, c.y});
+            if (collect_scalp && (growth_weight(a) > 0.F || growth_weight(b) > 0.F ||
+                growth_weight(c) > 0.F || growth_weight((a + b + c) / 3.F) > 0.F)) {
+                in.scalp_triangles.push_back(tri);
             }
-            const TemplateCorner& c0 = body_part.corners[i0];
-            const TemplateCorner& c1 = body_part.corners[i1];
-            const TemplateCorner& c2 = body_part.corners[i2];
-            const auto r0 = static_cast<TemplateRegion>(c0.region);
-            const auto r1 = static_cast<TemplateRegion>(c1.region);
-            const auto r2 = static_cast<TemplateRegion>(c2.region);
-            if ((r0 == TemplateRegion::head || r0 == TemplateRegion::neck) &&
-                (r1 == TemplateRegion::head || r1 == TemplateRegion::neck) &&
-                (r2 == TemplateRegion::head || r2 == TemplateRegion::neck)) {
-                const glm::vec3 p_mid =
-                    (eval.positions[c0.vid] + eval.positions[c1.vid] + eval.positions[c2.vid]) * (1.0F / 3.0F);
-                if (p_mid.y > eye_y + 0.042F * hs) {
-                    in.scalp_triangles.push_back({c0.vid, c1.vid, c2.vid});
-                }
+            if (in.has_beard && (std::min)({a.y, b.y, c.y}) < eye_y + 0.018F * hs &&
+                (std::max)({a.z, b.z, c.z}) > in.head_center.z - 0.012F * hs) {
+                in.beard_triangles.push_back(tri);
             }
         }
     }
-
+    in.crown_y = crown_y >= chin_y ? crown_y : (in.head_center.y + 0.14F * hs);
+    in.chin_y = crown_y >= chin_y ? chin_y : (in.jaw_center.y - 0.04F * hs);
     return in;
 }
 
@@ -3397,13 +3366,14 @@ void emit_subdivided_body_part(
     const std::span<const glm::vec3> welded_normals,
     const std::span<const CookedSkinVertex> skin_weights,
     const CharacterPaintTarget target,
+    std::vector<CharacterHeadSkinPatch>& head_patches,
     const TriPred& tri_pred) {
     if (part.corners.empty() || part.indices.size() < 3U) {
         return;
     }
 
-    std::vector<std::uint32_t> kept_corner_indices{};
-    kept_corner_indices.reserve(part.indices.size());
+    std::vector<std::uint32_t> kept_faces{};
+    kept_faces.reserve(part.indices.size() / 3U);
     for (std::size_t i = 0U; i + 2U < part.indices.size(); i += 3U) {
         const std::uint32_t i0 = part.indices[i + 0U];
         const std::uint32_t i1 = part.indices[i + 1U];
@@ -3412,12 +3382,10 @@ void emit_subdivided_body_part(
             continue;
         }
         if (tri_pred(part.corners[i0], part.corners[i1], part.corners[i2])) {
-            kept_corner_indices.push_back(i0);
-            kept_corner_indices.push_back(i1);
-            kept_corner_indices.push_back(i2);
+            kept_faces.push_back(static_cast<std::uint32_t>(i));
         }
     }
-    if (kept_corner_indices.empty()) {
+    if (kept_faces.empty()) {
         return;
     }
 
@@ -3427,7 +3395,7 @@ void emit_subdivided_body_part(
         CookedSkinVertex skin{};
     };
 
-    const std::size_t kept_tris = kept_corner_indices.size() / 3U;
+    const std::size_t kept_tris = kept_faces.size();
 
     std::vector<std::uint32_t> corner_to_mesh(
         part.corners.size(), (std::numeric_limits<std::uint32_t>::max)());
@@ -3502,10 +3470,17 @@ void emit_subdivided_body_part(
     mb.vertex_paint_targets.reserve(mb.vertex_paint_targets.size() + kept_tris * 2U);
     mb.indices.reserve(mb.indices.size() + kept_tris * 12U);
 
-    for (std::size_t i = 0U; i + 2U < kept_corner_indices.size(); i += 3U) {
-        const std::uint32_t c0 = kept_corner_indices[i + 0U];
-        const std::uint32_t c1 = kept_corner_indices[i + 1U];
-        const std::uint32_t c2 = kept_corner_indices[i + 2U];
+    for (const std::size_t i : kept_faces) {
+        const auto c0 = part.indices[i];
+        const auto c1 = part.indices[i + 1U];
+        const auto c2 = part.indices[i + 2U];
+        const auto head_or_neck = [&](std::uint32_t corner) noexcept {
+            const auto region = static_cast<TemplateRegion>(part.corners[corner].region);
+            return region == TemplateRegion::head || region == TemplateRegion::neck;
+        };
+        if (head_or_neck(c0) && head_or_neck(c1) && head_or_neck(c2)) {
+            head_patches.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(mb.indices.size())});
+        }
 
         const std::uint32_t v0 = get_corner_vertex(c0);
         const std::uint32_t v1 = get_corner_vertex(c1);
@@ -3738,6 +3713,7 @@ CharacterMeshBuildResult build_character_mesh(const CharacterPackage& input_pkg)
                 skin_normals,
                 tpl->skin_weights,
                 CharacterPaintTarget::skin,
+                result.head_skin_patches,
                 [&](const TemplateCorner& c0, const TemplateCorner& c1, const TemplateCorner& c2) noexcept {
                     return ring1_uncovered[c0.vid] != 0U ||
                            ring1_uncovered[c1.vid] != 0U ||
@@ -3937,7 +3913,8 @@ CharacterMeshBuildResult build_character_mesh(const CharacterPackage& input_pkg)
         // ---- Submesh 4: Vendor-Agnostic 3D Micro-Strand Hair, Eyebrows, Eyelashes & Beard ----
         {
             const CharacterGroomInputs groom_in =
-                build_groom_inputs_from_template(pkg, *tpl, eval);
+                build_groom_inputs_from_template(pkg, *tpl, eval, result.head_skin_patches,
+                    mb.vertices, mb.skin_vertices, mb.indices);
             const CharacterStrandGroomMesh groom =
                 build_character_strand_groom_mesh(groom_in);
             if (!groom.indices.empty() && !groom.vertices.empty()) {
@@ -4239,7 +4216,6 @@ std::vector<BakedPbrTextureSet> bake_character_textures(
     const float eye_y = has_eval
         ? (0.5F * (eval.bones[43].model_pos.y + eval.bones[44].model_pos.y))
         : (head_c.y + 0.04F * hs);
-    const float neck_y = has_eval ? eval.bones[5].model_pos.y : (head_c.y - 0.085F * hs);
     const glm::vec3 mouth_c = has_eval
         ? 0.5F * (eval.bones[39].model_pos + eval.bones[40].model_pos)
         : glm::vec3(0.0F, eye_y - 0.074F * hs, head_c.z + 0.115F * hs);
@@ -4268,7 +4244,8 @@ std::vector<BakedPbrTextureSet> bake_character_textures(
         }
         if (sub.name == "hair" && tpl != nullptr && has_eval) {
             const CharacterGroomInputs groom_in =
-                build_groom_inputs_from_template(pkg, *tpl, eval);
+                build_groom_inputs_from_template(pkg, *tpl, eval, mesh.head_skin_patches,
+                    mesh.vertices, mesh.skin_vertices, mesh.indices);
             outputs.push_back(bake_character_strand_groom_textures(
                 groom_in,
                 pkg.wardrobe.hair_color,
@@ -4620,27 +4597,6 @@ std::vector<BakedPbrTextureSet> bake_character_textures(
                                 const glm::vec3 nail_col = glm::mix(nail_pink, glm::vec3(0.84F, 0.80F, 0.76F), lunula);
                                 col = glm::mix(col, nail_col, nail_w);
                                 roughness = glm::mix(roughness, 0.21F, nail_w);
-                            } else if (cell.valid != 0U &&
-                                       (reg == TemplateRegion::head || reg == TemplateRegion::neck) &&
-                                       pkg.wardrobe.hair_style != HairStyle::bald &&
-                                       pkg.wardrobe.hair_style != HairStyle::hood) {
-                                // Cranial scalp follicle root bed gated across complete hairline
-                                const float hl_w = character_scalp_growth_weight(
-                                    cell.pos, pkg.body.gender, head_c, eye_y, neck_y, hs);
-                                const bool is_short_crop = (pkg.wardrobe.hair_style == HairStyle::short_crop);
-                                const float scalp_w = is_short_crop
-                                    ? (smoothstep_f(hl_w, 0.04F, 0.88F) * 0.86F)
-                                    : (smoothstep_f(hl_w, 0.10F, 0.60F) * 0.92F);
-                                if (scalp_w > 0.005F) {
-                                    const glm::vec3 root_tone = is_short_crop
-                                        ? glm::mix(col * 0.30F, hair_lin * 0.82F, 0.74F)
-                                        : glm::mix(col * 0.18F, hair_lin * 0.55F, 0.82F);
-                                    col = glm::mix(col, root_tone, scalp_w);
-                                    roughness = glm::mix(roughness, 0.78F, scalp_w);
-                                    if (!is_short_crop) {
-                                        ao = glm::mix(ao, 0.26F, scalp_w * 0.85F);
-                                    }
-                                }
                             }
 
                             // Subtle follicular shadow bed under 3D beard strands + fine pore stipple
