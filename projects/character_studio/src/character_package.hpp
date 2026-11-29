@@ -455,6 +455,8 @@ struct CharacterCookReport {
     std::string_view slug = "warden_kane",
     std::string_view display_name = "Warden Kane");
 
+void randomize_character_appearance(CharacterPackage& package, std::uint64_t seed);
+
 void sanitize_character_package(CharacterPackage& package) noexcept;
 
 [[nodiscard]] std::string sanitize_character_slug(std::string_view input);

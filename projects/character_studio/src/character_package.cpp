@@ -33,6 +33,7 @@
 #include <functional>
 #include <limits>
 #include <mutex>
+#include <random>
 #include <sstream>
 #include <system_error>
 #include <unordered_map>
@@ -1850,6 +1851,65 @@ CharacterPackage make_default_character_package(
     };
     sanitize_character_package(pkg);
     return pkg;
+}
+
+void randomize_character_appearance(CharacterPackage& pkg, const std::uint64_t seed) {
+    std::mt19937_64 rng(seed);
+    auto range = [&](float low, float high) {
+        return std::uniform_real_distribution<float>(low, high)(rng);
+    };
+    auto pick = [&](const auto& values) {
+        const auto index = std::uniform_int_distribution<std::size_t>(0, values.size() - 1)(rng);
+        return values.at(index);
+    };
+
+    pkg.identity.seed = seed;
+    auto& body = pkg.body;
+    body.height_meters = body.gender == CharacterGender::female
+        ? range(1.55F, 1.85F) : range(1.62F, 1.98F);
+    body.shoulder_width = range(0.28F, 0.73F);
+    body.chest_depth = range(0.28F, 0.72F);
+    body.waist_width = range(0.28F, 0.72F);
+    body.hip_width = range(0.30F, 0.74F);
+    body.musculature = range(0.14F, 0.78F);
+    body.body_fat = range(0.09F, 0.48F);
+    body.arm_length = range(0.32F, 0.68F);
+    body.leg_length = range(0.32F, 0.68F);
+    body.skin_color = glm::mix(
+        glm::vec3(0.34F, 0.21F, 0.16F), glm::vec3(0.94F, 0.78F, 0.68F), range(0.F, 1.F));
+    body.freckles = range(0.0F, 0.55F);
+    body.age_wear = range(0.04F, 0.65F);
+
+    auto& face = body.face;
+    face.head_scale = range(0.93F, 1.07F);
+    face.jaw_width = range(0.18F, 0.82F);
+    face.chin_length = range(0.24F, 0.76F);
+    face.cheekbone_prominence = range(0.18F, 0.82F);
+    face.brow_ridge = range(0.18F, 0.74F);
+    face.nose_length = range(0.22F, 0.78F);
+    face.nose_width = range(0.20F, 0.76F);
+    face.eye_size = range(0.30F, 0.75F);
+    face.eye_spacing = range(0.25F, 0.75F);
+    face.mouth_width = range(0.25F, 0.75F);
+    face.lip_fullness = range(0.20F, 0.80F);
+    static constexpr std::array eye_colors{
+        glm::vec3{0.30F, 0.18F, 0.10F}, glm::vec3{0.46F, 0.33F, 0.18F},
+        glm::vec3{0.24F, 0.49F, 0.36F}, glm::vec3{0.26F, 0.49F, 0.67F},
+        glm::vec3{0.44F, 0.52F, 0.54F}};
+    face.eye_color = pick(eye_colors);
+
+    static constexpr std::array hair_styles{
+        HairStyle::bald, HairStyle::short_crop, HairStyle::spiky, HairStyle::bob,
+        HairStyle::ponytail, HairStyle::mohawk};
+    static constexpr std::array hair_colors{
+        glm::vec3{0.09F, 0.07F, 0.06F}, glm::vec3{0.24F, 0.15F, 0.10F},
+        glm::vec3{0.46F, 0.28F, 0.15F}, glm::vec3{0.61F, 0.29F, 0.16F},
+        glm::vec3{0.80F, 0.65F, 0.41F}, glm::vec3{0.65F, 0.63F, 0.60F}};
+    auto& wardrobe = pkg.wardrobe;
+    wardrobe.hair_style = pick(hair_styles);
+    wardrobe.hair_color = pick(hair_colors);
+    wardrobe.groom.length = range(0.80F, 1.20F);
+    wardrobe.groom.part = range(-0.72F, 0.72F);
 }
 
 CharacterGroomSettings sanitize_character_groom_settings(CharacterGroomSettings g) noexcept {

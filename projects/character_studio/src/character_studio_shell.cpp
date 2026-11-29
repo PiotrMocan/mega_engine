@@ -1323,7 +1323,14 @@ void CharacterStudioShell::install_preview(BakedPreview&& preview) {
         if (active_workspace_ == CharacterStudioWorkspace::anatomy_groom) focus_camera_face();
         else focus_camera_full_body();
         frame_loaded_character_ = false;
+    } else if (preview_height_meters_ > 0.0F && preview_height_meters_ != package_.body.height_meters) {
+        // Keep the same framing when a new stature moves the face in the viewport.
+        const float scale = package_.body.height_meters / preview_height_meters_;
+        orbit_target_ *= scale;
+        orbit_distance_ *= scale;
+        update_orbit_camera();
     }
+    preview_height_meters_ = package_.body.height_meters;
 }
 
 void CharacterStudioShell::update_orbit_camera() noexcept {

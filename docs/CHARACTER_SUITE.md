@@ -30,6 +30,8 @@ Shortcuts in the GUI:
 
 Studio top-bar controls also expose **Project Character Selector**, **Refresh**, **New**, **Save**, **Cook & Verify**, unsaved-change protection on character switching, and shared bottom transport (`Play/Pause`, `Bind Pose`, clip selector, camera reset).
 
+In **Anatomy & Groom**, **Randomize Appearance** picks a new seed and previews a new face, body proportions, skin tone and hairstyle for the selected gender and archetype. **Save** stores the result in the current character package. Editing **Seed** directly refreshes procedural details while preserving the authored appearance settings.
+
 Sculpt supports 2,048 samples per character and surface paint supports 4,096. Both use the same limits as the package format. Editing or switching characters during background AI generation keeps the newer work. The status bar reports a discarded result.
 
 You can paint or sculpt while an animation is playing or paused. The brush picks the nearest triangle in the displayed pose. Paint follows its material and UVs. Sculpt edits use the corresponding point and surface normal on the reference mesh, so the edit follows the character when the pose changes. Hovering the viewport with a brush enabled shows the full-resolution editing surface.

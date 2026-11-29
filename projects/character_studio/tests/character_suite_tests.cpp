@@ -156,6 +156,40 @@ bool test_non_destructive_handoff_and_foreign_fields() {
     return true;
 }
 
+bool test_randomize_character_appearance() {
+    ScopedTempDir tmp("vcr_char_randomize");
+    const auto path = vcr::default_character_package_path(tmp.dir, "variant");
+    auto pkg = vcr::make_default_character_package("variant", "Variant");
+    pkg.body.gender = vcr::CharacterGender::female;
+    pkg.body.archetype = vcr::CharacterArchetype::veteran_wanderer;
+    pkg.wardrobe.top_style = vcr::TopGarmentStyle::hoodie;
+    pkg.sculpt_strokes.emplace_back();
+    pkg.paint_strokes.emplace_back();
+    std::string error;
+    constexpr std::uint64_t first_seed = 17ULL;
+    constexpr std::uint64_t second_seed = first_seed + (1ULL << 32U);
+    vcr::randomize_character_appearance(pkg, first_seed);
+    VCR_EXPECT(pkg.identity.seed == first_seed, "Store the seed used for this appearance");
+    VCR_EXPECT(vcr::save_character_package_file(path, pkg, error), error);
+    const Json first = Json::parse(std::ifstream(path));
+
+    vcr::randomize_character_appearance(pkg, second_seed);
+    VCR_EXPECT(pkg.body.face.jaw_width != first["body"]["face"]["jaw_width"].get<float>() &&
+               pkg.body.shoulder_width != first["body"]["shoulder_width"].get<float>() &&
+               pkg.wardrobe.groom.length != first["wardrobe"]["hair_length"].get<float>(),
+               "Changing the upper seed bits must vary the face, build and groom");
+    VCR_EXPECT(pkg.body.gender == vcr::CharacterGender::female &&
+               pkg.body.archetype == vcr::CharacterArchetype::veteran_wanderer &&
+               pkg.wardrobe.top_style == vcr::TopGarmentStyle::hoodie &&
+               pkg.sculpt_strokes.size() == 1 && pkg.paint_strokes.size() == 1,
+               "Variation must preserve the chosen template, outfit and brush work");
+
+    vcr::randomize_character_appearance(pkg, first_seed);
+    VCR_EXPECT(vcr::save_character_package_file(path, pkg, error), error);
+    VCR_EXPECT(Json::parse(std::ifstream(path)) == first, "Reapplying a seed must reproduce the saved variant");
+    return true;
+}
+
 bool test_50_bone_mesh_sculpt_paint_raycast_and_occlusion() {
     vcr::CharacterPackage nude = vcr::make_default_character_package("nude_test", "Nude");
     nude.wardrobe.top_style = vcr::TopGarmentStyle::none;
@@ -2639,6 +2673,7 @@ bool test_production_wardrobe_geometry_materials_and_uv_isolation() {
 } // namespace
 
 int main() {
+    if (!test_randomize_character_appearance()) return 1;
     if (!test_skin_paint_across_uv_seams()) return 1;
     if (!test_animated_surface_picker()) return 1;
     if (!test_scalp_attachment_and_exposed_skin()) return 10;

@@ -466,6 +466,7 @@ private:
     std::uint64_t ai_source_revision_ = 0; // Both revisions belong to the UI thread.
     bool preview_rebuild_requested_ = true;
     bool frame_loaded_character_ = false;
+    float preview_height_meters_ = 0.0F;
     bool preview_matches_document_ = false;
     StudioBrushPreviewTrail<CharacterSurfaceAnchor> brush_preview_;
     StudioPreviewWorker<CharacterPackage, BakedPreview> brush_preview_worker_{bake_brush_preview};

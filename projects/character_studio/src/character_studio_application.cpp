@@ -490,10 +490,13 @@ void CharacterStudioApplication::draw_anatomy_left(
     if (ImGui::InputScalar("Seed", ImGuiDataType_U64, &pkg.identity.seed)) {
         actions.mark_dirty = true;
     }
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Randomize")) {
-        pkg.identity.seed = next_character_seed(pkg.identity.seed);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        actions.rebuild_preview = true;
+    }
+    if (ImGui::Button("Randomize Appearance")) {
+        randomize_character_appearance(pkg, next_character_seed(pkg.identity.seed));
         actions.mark_dirty = true;
+        actions.rebuild_preview = true;
     }
 
     static constexpr std::array<CharacterRole, 5U> roles{
