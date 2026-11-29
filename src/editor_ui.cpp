@@ -19,7 +19,7 @@
 #include "scene_uuid.hpp"
 #include "sdl_input_bridge.hpp"
 #include "sound_cue_io.hpp"
-#include "vulkan_common.hpp"
+#include "fatal.hpp"
 
 #include <imgui_impl_sdl3.h>
 #include <imgui_internal.h>
@@ -568,21 +568,9 @@ private:
 
 namespace {
 
-void check_imgui_vk_result(const VkResult result) {
-    if (result != VK_SUCCESS) {
-        check_vk(result, "Dear ImGui Vulkan backend", __FILE__, __LINE__);
-    }
-}
-
-[[nodiscard]] ImTextureID imgui_texture_id(
-    const VkDescriptorSet descriptor_set) noexcept {
-    return static_cast<ImTextureID>(
-        reinterpret_cast<std::uintptr_t>(descriptor_set));
-}
-
 [[nodiscard]] bool same_extent(
-    const VkExtent2D lhs,
-    const VkExtent2D rhs) noexcept {
+    const RenderExtent lhs,
+    const RenderExtent rhs) noexcept {
     return lhs.width == rhs.width && lhs.height == rhs.height;
 }
 
@@ -1643,7 +1631,6 @@ EditorUi::~EditorUi() noexcept {
 }
 
 void EditorUi::initialize(
-    VulkanContext& context,
     SDL_Window* const main_window,
     Renderer& renderer,
     AudioEngine* const audio_engine,
@@ -1651,10 +1638,10 @@ void EditorUi::initialize(
     const std::string_view explicit_project_path,
     GameplaySession* const gameplay_session,
     AnimatorRuntimeSystem* const edit_animator_preview) {
-    if (context_ != nullptr || main_window == nullptr) {
+    if (renderer_ != nullptr || main_window == nullptr) {
         fatal("Editor UI was initialized with invalid state.");
     }
-    context_ = &context;
+    renderer_ = &renderer;
     main_window_ = main_window;
     audio_engine_ = audio_engine;
     input_actions_ = input_actions;
@@ -1721,17 +1708,16 @@ void EditorUi::initialize(
 #endif
     platform_windows_enabled_ =
         platform_is_supported &&
-        context.queue_families().graphics ==
-            context.queue_families().present;
+        gui_.supports_platform_viewports(renderer);
     if (platform_windows_enabled_) {
         io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
     }
     ui_kit_.initialize();
 
-    if (!ImGui_ImplSDL3_InitForVulkan(main_window)) {
+    if (!RenderGui::initialize_platform(main_window)) {
         fatal("Unable to initialize Dear ImGui SDL3 backend.");
     }
-    initialize_vulkan_backend(renderer);
+    initialize_render_gui(renderer);
     register_scene_texture(renderer);
 
     hierarchy_rows_.reserve(max_scene_nodes);
@@ -1764,20 +1750,15 @@ void EditorUi::initialize(
 }
 
 void EditorUi::shutdown() noexcept {
-    if (context_ == nullptr) {
+    if (renderer_ == nullptr) {
         return;
     }
     if (import_worker_) {
         import_worker_->stop();
     }
-    const VkResult idle = vkDeviceWaitIdle(context_->device());
-    if (idle != VK_SUCCESS) {
-        std::cerr
-            << "Editor UI shutdown vkDeviceWaitIdle failed: "
-            << static_cast<int>(idle) << '\n';
-    }
+    static_cast<void>(renderer_->wait_idle());
     unregister_scene_texture();
-    shutdown_vulkan_backend();
+    shutdown_render_gui();
     ui_kit_.shutdown();
     if (ImGui::GetCurrentContext() != nullptr) {
         if (ImGui::GetIO().BackendPlatformUserData != nullptr) {
@@ -1785,7 +1766,7 @@ void EditorUi::shutdown() noexcept {
         }
         ImGui::DestroyContext();
     }
-    context_ = nullptr;
+    renderer_ = nullptr;
     main_window_ = nullptr;
     audio_engine_ = nullptr;
     input_actions_ = nullptr;
@@ -1796,12 +1777,8 @@ void EditorUi::shutdown() noexcept {
     save_load_status_.clear();
     save_load_error_.clear();
     skeleton_wireframe_scratch_.clear();
-    imgui_color_format_ = VK_FORMAT_UNDEFINED;
-    imgui_rendering_info_.pColorAttachmentFormats = nullptr;
     known_viewport_generation_ = 0U;
     known_swapchain_generation_ = 0U;
-    known_swapchain_format_ = VK_FORMAT_UNDEFINED;
-    known_swapchain_image_count_ = 0U;
     platform_windows_enabled_ = false;
     default_layout_initialized_ = false;
     reset_layout_requested_ = false;
@@ -1848,7 +1825,7 @@ void EditorUi::shutdown() noexcept {
 }
 
 void EditorUi::process_event(const SDL_Event& event) {
-    if (context_ != nullptr) {
+    if (renderer_ != nullptr) {
         if (audio_input_ui_ != nullptr &&
             audio_input_ui_->open &&
             audio_input_ui_->capturing_action.has_value() &&
@@ -2078,30 +2055,24 @@ void EditorUi::process_event(const SDL_Event& event) {
 }
 
 void EditorUi::synchronize_renderer(Renderer& renderer) {
-    if (context_ == nullptr) {
+    if (renderer_ == nullptr) {
         return;
     }
     if (known_swapchain_generation_ !=
         renderer.swapchain_generation()) {
         // Renderer swapchain recreation already establishes device idle
         // before retiring backend-visible formats and image descriptors.
-        const VkFormat format =
-            renderer.swapchain().color_format();
-        const std::uint32_t image_count =
-            static_cast<std::uint32_t>(
-                renderer.swapchain().images().size());
-        if (known_swapchain_format_ != format ||
-            known_swapchain_image_count_ != image_count) {
+        if (gui_.requires_restart(renderer)) {
             // The Vulkan multi-viewport shutdown destroys platform viewport
             // data as well, so both backends must be restarted together.
             unregister_scene_texture();
-            shutdown_vulkan_backend();
+            shutdown_render_gui();
             ImGui_ImplSDL3_Shutdown();
-            if (!ImGui_ImplSDL3_InitForVulkan(main_window_)) {
+            if (!RenderGui::initialize_platform(main_window_)) {
                 fatal(
                     "Unable to restart Dear ImGui SDL3 backend.");
             }
-            initialize_vulkan_backend(renderer);
+            initialize_render_gui(renderer);
             register_scene_texture(renderer);
             return;
         }
@@ -2278,7 +2249,7 @@ void EditorUi::begin_frame(
             set_game_mouse_capture(nullptr);
         }
     }
-    ImGui_ImplVulkan_NewFrame();
+    gui_.new_frame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
     ImGuizmo::BeginFrame();
@@ -2459,7 +2430,7 @@ void EditorUi::finish_platform_windows(const bool render) {
     }
 }
 
-std::optional<VkExtent2D> EditorUi::consume_viewport_resize(
+std::optional<RenderExtent> EditorUi::consume_viewport_resize(
     const std::chrono::steady_clock::time_point now) noexcept {
     constexpr auto debounce = std::chrono::milliseconds(140);
     if (same_extent(
@@ -2473,70 +2444,23 @@ std::optional<VkExtent2D> EditorUi::consume_viewport_resize(
     return requested_viewport_extent_;
 }
 
-void EditorUi::initialize_vulkan_backend(Renderer& renderer) {
-    imgui_color_format_ = renderer.swapchain().color_format();
-    imgui_rendering_info_.pColorAttachmentFormats =
-        &imgui_color_format_;
-    ImGui_ImplVulkan_InitInfo init_info{};
-    init_info.ApiVersion = VK_API_VERSION_1_3;
-    init_info.Instance = context_->instance();
-    init_info.PhysicalDevice = context_->physical_device();
-    init_info.Device = context_->device();
-    init_info.QueueFamily = context_->queue_families().graphics;
-    init_info.Queue = context_->graphics_queue();
-    init_info.DescriptorPoolSize = 512U;
-    init_info.MinImageCount = 2U;
-    init_info.ImageCount = static_cast<std::uint32_t>(
-        renderer.swapchain().images().size());
-    init_info.PipelineInfoMain.MSAASamples =
-        VK_SAMPLE_COUNT_1_BIT;
-    init_info.PipelineInfoMain.PipelineRenderingCreateInfo =
-        imgui_rendering_info_;
-    init_info.PipelineInfoForViewports.MSAASamples =
-        VK_SAMPLE_COUNT_1_BIT;
-    init_info.PipelineInfoForViewports.PipelineRenderingCreateInfo =
-        imgui_rendering_info_;
-    init_info.UseDynamicRendering = true;
-    init_info.CheckVkResultFn = check_imgui_vk_result;
-    init_info.MinAllocationSize = 1024U * 1024U;
-    if (!ImGui_ImplVulkan_Init(&init_info)) {
-        fatal("Unable to initialize Dear ImGui Vulkan backend.");
-    }
-    vulkan_backend_initialized_ = true;
+void EditorUi::initialize_render_gui(Renderer& renderer) {
+    gui_.initialize(renderer, true);
     known_swapchain_generation_ = renderer.swapchain_generation();
-    known_swapchain_format_ = imgui_color_format_;
-    known_swapchain_image_count_ =
-        static_cast<std::uint32_t>(
-            renderer.swapchain().images().size());
 }
 
-void EditorUi::shutdown_vulkan_backend() noexcept {
+void EditorUi::shutdown_render_gui() noexcept {
     set_game_mouse_capture(nullptr);
-    // Init may fail after publishing backend data but before returning true.
-    if (ImGui::GetCurrentContext() != nullptr &&
-        ImGui::GetIO().BackendRendererUserData != nullptr) {
-        ImGui_ImplVulkan_Shutdown();
-    }
-    vulkan_backend_initialized_ = false;
+    gui_.shutdown();
 }
 
 void EditorUi::register_scene_texture(Renderer& renderer) {
-    scene_texture_ = ImGui_ImplVulkan_AddTexture(
-        renderer.editor_viewport_image_view(),
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    if (scene_texture_ == VK_NULL_HANDLE) {
-        fatal("Unable to register the editor scene texture.");
-    }
-    known_viewport_generation_ =
-        renderer.editor_viewport_generation();
+    scene_texture_ = gui_.register_viewport(renderer);
+    known_viewport_generation_ = renderer.editor_viewport_generation();
 }
 
 void EditorUi::unregister_scene_texture() noexcept {
-    if (scene_texture_ != VK_NULL_HANDLE &&
-        vulkan_backend_initialized_) {
-        ImGui_ImplVulkan_RemoveTexture(scene_texture_);
-    }
-    scene_texture_ = VK_NULL_HANDLE;
+    gui_.unregister_texture(scene_texture_);
 }
 
 void EditorUi::build_main_menu(
@@ -6977,10 +6901,10 @@ void EditorUi::build_viewport(
     if (!external_game_window_open_ ||
         play_state_ == EditorPlayState::edit) {
         request_viewport_extent(
-            VkExtent2D{width, height}, now);
+            RenderExtent{width, height}, now);
     }
     ImGui::Image(
-        imgui_texture_id(scene_texture_),
+        scene_texture_,
         available,
         ImVec2(0.0F, 0.0F),
         ImVec2(1.0F, 1.0F));
@@ -7422,9 +7346,9 @@ void EditorUi::build_external_game_window(
             static_cast<std::uint32_t>(
                 std::max(available.y * dpi, 64.0F));
         request_viewport_extent(
-            VkExtent2D{width, height}, now);
+            RenderExtent{width, height}, now);
         ImGui::Image(
-            imgui_texture_id(scene_texture_),
+            scene_texture_,
             available,
             ImVec2(0.0F, 0.0F),
             ImVec2(1.0F, 1.0F));
@@ -12844,8 +12768,7 @@ void EditorUi::build_performance(
     if (ui_kit_.begin_property_grid("RendererProperties")) {
         ui_kit_.property_row("Present");
         ui_kit_.badge(
-            Swapchain::present_mode_name(
-                renderer.swapchain().present_mode()),
+            renderer.present_mode_name(),
             EditorTone::info);
         ui_kit_.property_row("Anti-aliasing");
         ImGui::TextUnformatted(
@@ -13573,7 +13496,7 @@ void EditorUi::stop_play(SceneDocument& scene) {
 }
 
 void EditorUi::request_viewport_extent(
-    const VkExtent2D extent,
+    const RenderExtent extent,
     const std::chrono::steady_clock::time_point now) noexcept {
     if (same_extent(extent, pending_viewport_extent_)) {
         return;

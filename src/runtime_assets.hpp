@@ -20,6 +20,9 @@ struct RuntimeAssetRoot {
     bool project_owned = false;
 };
 
+// Assets installed alongside a host are independent of the open game project.
+[[nodiscard]] std::optional<std::filesystem::path> executable_directory();
+
 // Cold lookup. Precedence:
 // 1. Non-empty explicit_project_path (--project CLI flag) -> validates project
 //    manifest + assets/, fails without fallback if invalid.

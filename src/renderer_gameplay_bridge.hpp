@@ -79,7 +79,7 @@ namespace vcr {
         .skeletal_provider = make_renderer_skeletal_provider(&renderer),
         .query_output_extent = +[](const void* const ctx) noexcept
                                    -> glm::uvec2 {
-            const VkExtent2D ext =
+            const RenderExtent ext =
                 static_cast<const Renderer*>(ctx)->output_extent();
             return glm::uvec2{
                 std::max(1U, ext.width),

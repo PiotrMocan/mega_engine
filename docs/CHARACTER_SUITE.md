@@ -16,7 +16,7 @@ All character workflows live in a single native executable (`vulkan_character_st
 ## Quick Launch
 
 ```cmd
-scripts\run_character_studio_windows.cmd --project . --character characters\lyra_vance.vcrchar.json
+scripts\run_character_studio_windows.cmd --project projects\character_studio --character lyra_vance
 ```
 
 Shortcuts in the GUI:

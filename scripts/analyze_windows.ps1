@@ -9,10 +9,13 @@ $tree=(Resolve-Path -LiteralPath $BuildTree).Path
 $allowed=@('windows-debug','windows-release','windows-asan') | ForEach-Object { Join-Path $root "build/$_" }
 if ($tree -notin $allowed) { throw 'Analysis requires one of the three native Windows build trees.' }
 $commands=Get-Content -Raw (Join-Path $tree 'compile_commands.json') | ConvertFrom-Json
+$prefix=$root.Replace('\','/')+'/'
 $entries=$commands | Where-Object {
-    $_.file.Replace('\','/').StartsWith($root.Replace('\','/')+'/src/') -and
-    $_.file -notmatch '/vma.cpp$' -and
-    ($Sources.Count -eq 0 -or [IO.Path]::GetFileName($_.file) -in $Sources)
+    $file=$_.file.Replace('\','/')
+    $file.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -and
+    $file.Substring($prefix.Length) -match '^(src|modules|plugins|projects/[^/]+/src)/' -and
+    $file -notmatch '/(vma\.cpp|miniaudio_impl\.c)$' -and
+    ($Sources.Count -eq 0 -or [IO.Path]::GetFileName($file) -in $Sources)
 } | Sort-Object file -Unique
 if (-not $entries) { throw 'No application translation units selected.' }
 if ($Tool -eq 'ClangTidy') {

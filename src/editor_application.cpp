@@ -1,6 +1,6 @@
 #include "editor_application.hpp"
 #include "weather_control.hpp"
-#include "weather_audio.hpp"
+#include "frame_plugins.hpp"
 
 #include "asset_browser.hpp"
 #include "editor_scene_tools.hpp"
@@ -13,7 +13,7 @@
 #include "runtime_assets.hpp"
 #include "scene_component_json.hpp"
 #include "scene_io.hpp"
-#include "vulkan_common.hpp"
+#include "fatal.hpp"
 #include "window_icon_sdl.hpp"
 
 #include <algorithm>
@@ -31,20 +31,6 @@ namespace vcr {
 namespace {
 
 using Json = nlohmann::json;
-
-[[nodiscard]] VkPresentModeKHR preferred_present_mode(
-    const PresentPreference preference) noexcept {
-    switch (preference) {
-    case PresentPreference::automatic:
-    case PresentPreference::immediate:
-        return VK_PRESENT_MODE_IMMEDIATE_KHR;
-    case PresentPreference::mailbox:
-        return VK_PRESENT_MODE_MAILBOX_KHR;
-    case PresentPreference::fifo:
-        return VK_PRESENT_MODE_FIFO_KHR;
-    }
-    return VK_PRESENT_MODE_IMMEDIATE_KHR;
-}
 
 [[nodiscard]] std::string_view scene_kind_token(
     const SceneNodeKind kind) noexcept {
@@ -725,7 +711,10 @@ int EditorApplication::run(const int argc, char** argv) {
     if (options_.mcp_stdio) {
         mcp_server_.start();
     }
-    main_loop();
+    {
+        FramePlugins plugins({scene_, gameplay_, input_actions_, &renderer_, &audio_engine_});
+        main_loop(plugins);
+    }
     shutdown();
     return 0;
 }
@@ -738,7 +727,7 @@ void EditorApplication::initialize(const CliOptions& options) {
         "Vulkan Cube Editor",
         static_cast<int>(options.width),
         static_cast<int>(options.height),
-        SDL_WINDOW_VULKAN |
+        Renderer::window_flags() |
             SDL_WINDOW_RESIZABLE |
             SDL_WINDOW_HIGH_PIXEL_DENSITY));
     if (!window_) {
@@ -764,11 +753,11 @@ void EditorApplication::initialize(const CliOptions& options) {
             scene_error))
         fatal(scene_error);
     const auto lighting = resolve_scene_lighting(options, scene_.lighting);
-    context_.initialize(window_.get(), options.validation);
-    renderer_.initialize(context_, window_.get(), preferred_present_mode(options.present),
+    renderer_.initialize(window_.get(), options.validation, options.present,
                          RunMode::scene, 1U, options.gpu_workload_iterations, options.anti_aliasing,
                          options.mcp_stdio, true, true, lighting, RenderFixture::none,
                          options.model_vertex_format);
+    renderer_.set_game_ui_font_atlas(default_game_ui_font_atlas());
     if (!renderer_.set_local_light_backend(options.local_light_backend)) {
         fatal("Invalid local-lighting backend");
     }
@@ -860,7 +849,6 @@ void EditorApplication::initialize(const CliOptions& options) {
     }
 
     ui_.initialize(
-        context_,
         window_.get(),
         renderer_,
         &audio_engine_,
@@ -886,7 +874,7 @@ void EditorApplication::initialize(const CliOptions& options) {
            "Esc release mouse, LMB viewport recapture.\n";
 }
 
-void EditorApplication::main_loop() {
+void EditorApplication::main_loop(FramePlugins& plugins) {
     using Clock = std::chrono::steady_clock;
     while (running_) {
         const auto frame_begin = Clock::now();
@@ -1010,6 +998,7 @@ void EditorApplication::main_loop() {
             sublevels_.update(scene_, camera_.position(), error);
             if (!error.empty()) std::cerr << "Sublevel: " << error << '\n';
         }
+        plugins.before_update(delta_seconds);
         update_scene_snapshot();
         if (ui_.play_state() == EditorPlayState::playing) {
             update_gameplay(delta_seconds);
@@ -1069,9 +1058,7 @@ void EditorApplication::main_loop() {
         renderer_.update_rain_shelters(scene_, camera_.position());
         const bool rendered = renderer_.draw_frame(
             timings, camera_.view_matrix(), draw_data);
-        update_storm_audio(renderer_.thunderstorm(), audio_engine_, ui_.play_state() == EditorPlayState::edit);
-        audio_engine_.set_rain(renderer_.rain_active() ? renderer_.weather().rainfall() : 0,
-            renderer_.weather().rain().volume, renderer_.rain_sheltered(), ui_.play_state() == EditorPlayState::edit);
+        plugins.after_render({.editor_preview = ui_.play_state() == EditorPlayState::edit, .submitted = rendered});
         if (options_.mcp_stdio) {
             complete_mcp_screenshot();
         }
@@ -1101,7 +1088,7 @@ void EditorApplication::bind_game_ui_callbacks() noexcept {
         .query_host_state = [](void* const ud, GameUiHostState& out_state) noexcept {
             auto* const self = static_cast<EditorApplication*>(ud);
             out_state.set_present_mode_label(
-                Swapchain::present_mode_name(self->renderer_.swapchain().present_mode()));
+                self->renderer_.present_mode_name());
             out_state.fullscreen = false;
             out_state.set_anti_aliasing_label(
                 to_string(self->renderer_.anti_aliasing()));
@@ -1129,9 +1116,9 @@ void EditorApplication::bind_game_ui_callbacks() noexcept {
         },
         .cycle_present_mode = [](void* const ud, const int delta) noexcept {
             auto* const self = static_cast<EditorApplication*>(ud);
-            const VkPresentModeKHR cur = self->renderer_.swapchain().present_mode();
-            int idx = cur == VK_PRESENT_MODE_IMMEDIATE_KHR ? 0
-                    : (cur == VK_PRESENT_MODE_MAILBOX_KHR ? 1 : 2);
+            const std::string_view cur = self->renderer_.present_mode_name();
+            int idx = cur == "IMMEDIATE" ? 0
+                    : (cur == "MAILBOX" ? 1 : 2);
             idx = (idx + (delta >= 0 ? 1 : 2)) % 3;
             constexpr std::array<PresentPreference, 3U> kPrefs{
                 PresentPreference::immediate,
@@ -4008,7 +3995,7 @@ void EditorApplication::update_window_title() {
     }
     last_title_update_ = now;
     const auto& stats = ui_metrics_;
-    const VkExtent2D scene_extent =
+    const RenderExtent scene_extent =
         renderer_.editor_viewport_extent();
     const char* play_state = "EDIT";
     switch (ui_.play_state()) {
@@ -4057,7 +4044,6 @@ void EditorApplication::shutdown() noexcept {
     audio_engine_.shutdown();
     input_actions_.set_hardware_polling_enabled(false);
     renderer_.shutdown();
-    context_.shutdown();
     window_.reset();
     main_window_id_ = 0U;
     SDL_Quit();

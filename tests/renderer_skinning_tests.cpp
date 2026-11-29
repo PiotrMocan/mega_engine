@@ -2,9 +2,9 @@
 #include "exposure.hpp"
 #include "fly_camera.hpp"
 #include "renderer.hpp"
+#include "fatal.hpp"
 #include "scene_document.hpp"
 #include "skeletal_animation.hpp"
-#include "vulkan_context.hpp"
 
 #include <SDL3/SDL.h>
 #include <glm/glm.hpp>
@@ -51,19 +51,6 @@ struct WindowDeleter final {
             SDL_DestroyWindow(window);
         }
     }
-};
-
-struct RendererGuard final {
-    vcr::Renderer& renderer;
-    vcr::VulkanContext& context;
-    explicit RendererGuard(vcr::Renderer& renderer_ref, vcr::VulkanContext& context_ref) noexcept
-        : renderer(renderer_ref), context(context_ref) {}
-    ~RendererGuard() noexcept {
-        renderer.shutdown();
-        context.shutdown();
-    }
-    RendererGuard(const RendererGuard&) = delete;
-    RendererGuard& operator=(const RendererGuard&) = delete;
 };
 
 class TemporaryDirectory final {
@@ -407,14 +394,11 @@ void run() {
         "Renderer Skinning Regression Test",
         320,
         240,
-        SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN));
+        vcr::Renderer::window_flags() | SDL_WINDOW_HIDDEN));
     require(window != nullptr, std::string("SDL_CreateWindow failed: ") + SDL_GetError());
 
-    vcr::VulkanContext context;
     vcr::Renderer renderer;
-    RendererGuard guard{renderer, context};
 
-    context.initialize(window.get(), vcr::default_validation_enabled);
     const vcr::LightingSettings lighting{
         .dynamic = true,
         .voxel_gi = false,
@@ -422,9 +406,8 @@ void run() {
         .hour = 14.0,
     };
     renderer.initialize(
-        context,
-        window.get(),
-        VK_PRESENT_MODE_IMMEDIATE_KHR,
+        window.get(), vcr::default_validation_enabled,
+        vcr::PresentPreference::immediate,
         vcr::RunMode::scene,
         64U,
         64U,

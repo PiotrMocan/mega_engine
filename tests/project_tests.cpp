@@ -903,6 +903,22 @@ void test_project_bundle_and_icon_workflow() {
     REQUIRE(restored_bundle.engine_dll_exists);
     REQUIRE(restored_bundle.runtime_bundled);
 
+    // A different provider can ship compiled data and its own runtime library.
+    const auto render_manifest = fake_bin / "render_runtime.json";
+    write_text_file(render_manifest, R"({"version":1,"provider":"fixture",
+        "files":["runtime/frame.bin"],"libraries":["fixture.dll"]})");
+    write_text_file(fake_bin / "runtime/frame.bin", "RENDER_DATA");
+    write_text_file(fake_bin / "fixture.dll", "RENDER_LIBRARY");
+    REQUIRE_MSG(vcr::bundle_project_runtime(created.project_directory, bundle_res, error, fake_engine_exe), error);
+    REQUIRE(bundle_res.copied_shaders == 0 && !bundle_res.copied_fsr3_dll);
+    REQUIRE(std::filesystem::is_regular_file(created.project_directory / "engine/runtime/frame.bin"));
+    REQUIRE(vcr::inspect_project_directory(created.project_directory).runtime_bundled);
+    std::filesystem::remove(created.project_directory / "fixture.dll");
+    REQUIRE(!vcr::inspect_project_directory(created.project_directory).runtime_bundled);
+    write_text_file(render_manifest, R"({"version":1,"provider":"fixture","files":["runtime/../outside"],"libraries":[]})");
+    REQUIRE(!vcr::bundle_project_runtime(created.project_directory, bundle_res, error, fake_engine_exe));
+    std::filesystem::remove(render_manifest);
+
     vcr::AssetBrowser browser;
     REQUIRE_MSG(browser.initialize(after_bundle.assets_directory, error), error);
 

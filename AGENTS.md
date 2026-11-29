@@ -377,13 +377,15 @@ benchmark без отдельной задачи: они не помогают �
 
 ## 11. Структура и важные файлы
 
+- `docs/ENGINE_MODULES.md` — выбор модулей, графического бэкенда и проектов студий;
+- `src/renderer.hpp` — общий контракт рендера для игры и инструментов;
 - `src/application.*` — SDL lifecycle, event loop, CLI orchestration;
-- `src/vulkan_context.*` — instance/device/surface/queues/VMA/debug;
-- `src/swapchain.*` — swapchain images, views и depth targets;
-- `src/renderer.*` — frame submission, resources, pipelines, modes и timings;
-- `src/frame_context.hpp` — per-frame owned state;
-- `src/gpu_buffer.*` — VMA buffer RAII и mapped writes;
-- `src/performance_metrics.*` — bounded metrics и benchmark JSON;
+- `plugins/render_vulkan/vulkan_context.*` — instance/device/surface/queues/VMA/debug;
+- `plugins/render_vulkan/swapchain.*` — swapchain images, views и depth targets;
+- `plugins/render_vulkan/renderer*.cpp` — frame submission, resources, pipelines, modes и timings;
+- `plugins/render_vulkan/frame_context.hpp` — per-frame owned state;
+- `plugins/render_vulkan/gpu_buffer.*` — VMA buffer RAII и mapped writes;
+- `modules/scene/performance_metrics.cpp` — bounded metrics и benchmark JSON;
 - `shaders/` — shader sources;
 - `shaders/spv/` — versioned runtime binaries;
 - `scripts/` — нативная Windows configure/build/run/smoke automation;

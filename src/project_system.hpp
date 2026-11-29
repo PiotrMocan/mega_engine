@@ -265,10 +265,8 @@ private:
 [[nodiscard]] std::optional<std::filesystem::path>
 find_packable_engine_runtime_binary();
 
-// Copies the engine runtime executable, vcr_engine.dll (plus import lib & SDK
-// script when available), FSR3 DLL (if built), SPIR-V shaders, core renderer
-// assets (sky + SMAA), and licenses into <project>/, ensures icon.ico exists,
-// and embeds the project's icon into its PE executable.
+// Stages the executable, engine SDK, selected renderer payload and licenses.
+// The project icon is embedded into the bundled executable.
 [[nodiscard]] bool bundle_project_runtime(
     const std::filesystem::path& project_directory,
     BundleProjectRuntimeResult& output,

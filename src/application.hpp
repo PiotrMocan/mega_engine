@@ -11,7 +11,6 @@
 #include "renderer.hpp"
 #include "renderer_gameplay_bridge.hpp"
 #include "scene_document.hpp"
-#include "vulkan_context.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -26,6 +25,8 @@
 #include <vector>
 
 namespace vcr {
+
+class FramePlugins;
 
 struct SdlWindowDeleter {
     void operator()(SDL_Window* window) const noexcept;
@@ -47,7 +48,7 @@ private:
     void initialize_gameplay(const SceneRenderView& initial_view);
     void set_lighting_room_roof(bool enabled);
     SceneNodeId lighting_room_roof_{};
-    void main_loop();
+    void main_loop(FramePlugins& plugins);
     void service_assets();
     void process_event(const SDL_Event& event);
     void process_mcp_commands();
@@ -71,7 +72,6 @@ private:
     void shutdown() noexcept;
 
     std::unique_ptr<SDL_Window, SdlWindowDeleter> window_{};
-    VulkanContext context_{};
     Renderer renderer_{};
     SublevelStreaming sublevels_{};
     SceneDocument scene_{};

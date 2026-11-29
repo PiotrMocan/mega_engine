@@ -1,6 +1,6 @@
 #include "application.hpp"
 #include "weather_control.hpp"
-#include "weather_audio.hpp"
+#include "frame_plugins.hpp"
 
 #include "crash_log.hpp"
 #include "icon_system.hpp"
@@ -8,7 +8,7 @@
 #include "render_fixture_scene.hpp"
 #include "scene_io.hpp"
 #include "sdl_input_bridge.hpp"
-#include "vulkan_common.hpp"
+#include "fatal.hpp"
 #include "window_icon_sdl.hpp"
 
 #include <nlohmann/json.hpp>
@@ -134,7 +134,10 @@ int Application::run(const int argc, char** argv) {
         mcp_server_.start();
     }
     set_crash_stage("main_loop");
-    main_loop();
+    {
+        FramePlugins plugins({scene_, gameplay_, input_actions_, &renderer_, &audio_engine_});
+        main_loop(plugins);
+    }
     set_crash_stage("shutdown");
     shutdown();
     return exit_code_;
@@ -149,32 +152,13 @@ void Application::initialize(const CliOptions& options) {
         "Vulkan Scene",
         static_cast<int>(options.width),
         static_cast<int>(options.height),
-        SDL_WINDOW_VULKAN |
+        Renderer::window_flags() |
             SDL_WINDOW_RESIZABLE |
             SDL_WINDOW_HIGH_PIXEL_DENSITY));
     if (!window_) {
         fatal(SDL_GetError());
     }
 
-    set_crash_stage("vulkan_context_init");
-    context_.initialize(window_.get(), options.validation);
-    VkPresentModeKHR preferred_present = VK_PRESENT_MODE_IMMEDIATE_KHR;
-    switch (options.present) {
-    case PresentPreference::automatic:
-        // Auto is deliberately uncapped. If IMMEDIATE is unavailable, the
-        // swapchain falls back to MAILBOX and finally to guaranteed FIFO.
-        preferred_present = VK_PRESENT_MODE_IMMEDIATE_KHR;
-        break;
-    case PresentPreference::immediate:
-        preferred_present = VK_PRESENT_MODE_IMMEDIATE_KHR;
-        break;
-    case PresentPreference::mailbox:
-        preferred_present = VK_PRESENT_MODE_MAILBOX_KHR;
-        break;
-    case PresentPreference::fifo:
-        preferred_present = VK_PRESENT_MODE_FIFO_KHR;
-        break;
-    }
     set_crash_stage("project_and_assets_load");
     std::filesystem::path resolved_project_root{};
     std::filesystem::path resolved_project_icon{};
@@ -221,12 +205,13 @@ void Application::initialize(const CliOptions& options) {
     }
     const auto lighting = resolve_scene_lighting(options, scene_.lighting);
     set_crash_stage("renderer_init");
-    renderer_.initialize(context_, window_.get(), preferred_present, options.initial_mode,
+    renderer_.initialize(window_.get(), options.validation, options.present, options.initial_mode,
                          options.instances, options.gpu_workload_iterations, options.anti_aliasing,
                          options.mcp_stdio, false,
                          options.render_fixture != RenderFixture::material_spheres &&
                              options.render_fixture != RenderFixture::subsurface_profiles,
                          lighting, options.render_fixture, options.model_vertex_format);
+    renderer_.set_game_ui_font_atlas(default_game_ui_font_atlas());
     if (!renderer_.set_local_light_backend(options.local_light_backend)) {
         fatal("Invalid local-lighting backend");
     }
@@ -506,7 +491,7 @@ void Application::bind_game_ui_callbacks() noexcept {
         .query_host_state = [](void* const ud, GameUiHostState& out_state) noexcept {
             auto* const self = static_cast<Application*>(ud);
             out_state.set_present_mode_label(
-                Swapchain::present_mode_name(self->renderer_.swapchain().present_mode()));
+                self->renderer_.present_mode_name());
             out_state.fullscreen = self->fullscreen_;
             out_state.set_anti_aliasing_label(
                 to_string(self->renderer_.anti_aliasing()));
@@ -534,9 +519,9 @@ void Application::bind_game_ui_callbacks() noexcept {
         },
         .cycle_present_mode = [](void* const ud, const int delta) noexcept {
             auto* const self = static_cast<Application*>(ud);
-            const VkPresentModeKHR cur = self->renderer_.swapchain().present_mode();
-            int idx = cur == VK_PRESENT_MODE_IMMEDIATE_KHR ? 0
-                    : (cur == VK_PRESENT_MODE_MAILBOX_KHR ? 1 : 2);
+            const std::string_view cur = self->renderer_.present_mode_name();
+            int idx = cur == "IMMEDIATE" ? 0
+                    : (cur == "MAILBOX" ? 1 : 2);
             idx = (idx + (delta >= 0 ? 1 : 2)) % 3;
             constexpr std::array<PresentPreference, 3U> kPrefs{
                 PresentPreference::immediate,
@@ -865,7 +850,7 @@ void Application::service_assets() {
     stream_asset_placed_ = true;
 }
 
-void Application::main_loop() {
+void Application::main_loop(FramePlugins& plugins) {
     using Clock = std::chrono::steady_clock;
     FrameTimings pending_timings{};
     Clock::time_point pending_begin{};
@@ -927,6 +912,7 @@ void Application::main_loop() {
             }
             if (!error.empty()) std::cerr << "Sublevel: " << error << '\n';
         }
+        plugins.before_update(camera_delta_seconds);
         update_camera(camera_delta_seconds);
         service_assets();
         if (options_.animate_camera) {
@@ -966,9 +952,7 @@ void Application::main_loop() {
             renderer_.set_weather(scene_.weather);
             renderer_.update_rain_shelters(scene_, camera_.position());
             const bool rendered = renderer_.draw_frame(timings, view);
-            update_storm_audio(renderer_.thunderstorm(), audio_engine_, false);
-            audio_engine_.set_rain(renderer_.rain_active() ? renderer_.weather().rainfall() : 0,
-                renderer_.weather().rain().volume, renderer_.rain_sheltered(), false);
+            plugins.after_render({.editor_preview = false, .submitted = rendered});
             if (options_.mcp_stdio) {
                 complete_mcp_screenshot();
             }
@@ -1007,7 +991,7 @@ void Application::process_event(const SDL_Event& event) {
             int win_w = 0;
             int win_h = 0;
             SDL_GetWindowSize(window_.get(), &win_w, &win_h);
-            const VkExtent2D swap_ext = renderer_.swapchain().extent();
+            const RenderExtent swap_ext = renderer_.surface_extent();
             if (win_w > 0 && win_h > 0 && swap_ext.width > 0U && swap_ext.height > 0U) {
                 mouse_pos_px_ = glm::vec2(
                     event.motion.x * (static_cast<float>(swap_ext.width) / static_cast<float>(win_w)),
@@ -1023,7 +1007,7 @@ void Application::process_event(const SDL_Event& event) {
                 int win_w = 0;
                 int win_h = 0;
                 SDL_GetWindowSize(window_.get(), &win_w, &win_h);
-                const VkExtent2D swap_ext = renderer_.swapchain().extent();
+                const RenderExtent swap_ext = renderer_.surface_extent();
                 if (win_w > 0 && win_h > 0 && swap_ext.width > 0U && swap_ext.height > 0U) {
                     mouse_pos_px_ = glm::vec2(
                         event.button.x * (static_cast<float>(swap_ext.width) / static_cast<float>(win_w)),
@@ -1420,13 +1404,8 @@ void Application::execute_mcp_command(const McpCommand& command) {
 
     switch (command.type) {
     case McpCommandType::debug_get_capabilities: {
-        Json present_modes = Json::array();
-        for (const VkPresentModeKHR mode :
-             renderer_.swapchain().available_present_modes()) {
-            present_modes.push_back(
-                Swapchain::present_mode_name(mode));
-        }
-        const auto& properties = context_.properties();
+        const auto present_modes = renderer_.available_present_modes();
+        const auto properties = renderer_.device_info();
         succeed(
             "renderer capabilities",
             Json{
@@ -1436,26 +1415,27 @@ void Application::execute_mcp_command(const McpCommand& command) {
                     "window", "input", "engine",
                 })},
                 {"gpu", Json{
-                    {"name", properties.deviceName},
-                    {"vendor_id", properties.vendorID},
-                    {"device_id", properties.deviceID},
-                    {"driver_version", properties.driverVersion},
-                    {"vulkan_api", Json{
-                        {"major", VK_VERSION_MAJOR(properties.apiVersion)},
-                        {"minor", VK_VERSION_MINOR(properties.apiVersion)},
-                        {"patch", VK_VERSION_PATCH(properties.apiVersion)},
+                    {"name", properties.name},
+                    {"vendor_id", properties.vendor_id},
+                    {"device_id", properties.device_id},
+                    {"driver_version", properties.driver_version},
+                    {"backend", properties.backend},
+                    {std::string(properties.backend) + "_api", Json{
+                        {"major", properties.api_major},
+                        {"minor", properties.api_minor},
+                        {"patch", properties.api_patch},
                     }},
                 }},
-                {"validation_enabled", context_.validation_enabled()},
+                {"validation_enabled", properties.validation},
                 {"gpu_timestamps",
-                 context_.timestamp_valid_bits() > 0U},
+                 properties.gpu_timestamps},
                 {"screenshot_supported",
                  renderer_.screenshot_supported()},
                 {"tessellation", Json{
-                    {"supported", context_.tessellation_shader_enabled()},
+                    {"supported", properties.tessellation},
                     {"material_driven", true},
                     {"maximum_factor",
-                     context_.properties().limits.maxTessellationGenerationLevel},
+                     properties.max_tessellation_level},
                 }},
                 {"anti_aliasing", Json{
                     {"methods", Json::array({
@@ -1497,7 +1477,7 @@ void Application::execute_mcp_command(const McpCommand& command) {
         int window_height = 0;
         SDL_GetWindowSize(
             window_.get(), &window_width, &window_height);
-        const VkExtent2D extent = renderer_.swapchain().extent();
+        const RenderExtent extent = renderer_.surface_extent();
         const glm::vec3 position = camera_.position();
         const glm::vec3 forward = camera_.forward();
         const AntiAliasingSettings anti_aliasing =
@@ -1678,7 +1658,7 @@ void Application::execute_mcp_command(const McpCommand& command) {
                            {"target_height", renderer_.msaa_target_extent().height},
                        }},
                      {"present_mode",
-                      Swapchain::present_mode_name(renderer_.swapchain().present_mode())},
+                      renderer_.present_mode_name()},
                      {"screenshot_pending", renderer_.screenshot_pending()},
                  }},
                 {"gameplay", [&]() {
@@ -1751,21 +1731,20 @@ void Application::execute_mcp_command(const McpCommand& command) {
             Json{{"reset", true}});
         return;
     case McpCommandType::test_run_self_check: {
-        const VkExtent2D extent = renderer_.swapchain().extent();
+        const RenderExtent extent = renderer_.surface_extent();
         Json checks = Json::array({
             Json{
                 {"name", "renderer_initialized"},
                 {"passed", renderer_.initialized()},
             },
             Json{
-                {"name", "vulkan_device"},
-                {"passed", context_.device() != VK_NULL_HANDLE},
+                {"name", std::string(renderer_.device_info().backend) + "_device"},
+                {"passed", renderer_.initialized()},
             },
             Json{
                 {"name", "swapchain"},
                 {"passed",
-                 renderer_.swapchain().handle() != VK_NULL_HANDLE &&
-                 !renderer_.swapchain().images().empty()},
+                 renderer_.surface_image_count() > 0U},
             },
             Json{
                 {"name", "nonzero_extent"},
@@ -1816,7 +1795,7 @@ void Application::execute_mcp_command(const McpCommand& command) {
         if (!renderer_.screenshot_supported()) {
             fail(
                 "the selected surface/format does not support "
-                "VK_IMAGE_USAGE_TRANSFER_SRC_BIT");
+                "surface capture support");
             return;
         }
         if (!renderer_.request_screenshot()) {
@@ -2065,8 +2044,7 @@ void Application::execute_mcp_command(const McpCommand& command) {
             Json{
                 {"requested", std::string(to_string(command.present))},
                 {"actual",
-                 Swapchain::present_mode_name(
-                     renderer_.swapchain().present_mode())},
+                 renderer_.present_mode_name()},
             });
         return;
     case McpCommandType::window_set_fullscreen:
@@ -2275,14 +2253,14 @@ void Application::update_window_title() {
         renderer_.gpu_workload_iterations(),
         to_string(renderer_.anti_aliasing()).data(),
         renderer_.anti_aliasing_quality_name().data(),
-        Swapchain::present_mode_name(renderer_.swapchain().present_mode()));
+        renderer_.present_mode_name());
     SDL_SetWindowTitle(window_.get(), title);
 }
 
 void Application::finish_benchmark() {
     renderer_.print_metrics();
     const auto stats = renderer_.metrics_snapshot();
-    const auto extent = renderer_.swapchain().extent();
+    const auto extent = renderer_.surface_extent();
     char resolution[64]{};
     std::snprintf(
         resolution,
@@ -2298,13 +2276,13 @@ void Application::finish_benchmark() {
         "%ux%u",
         render_extent.width,
         render_extent.height);
-    const auto& properties = context_.properties();
+    const auto properties = renderer_.device_info();
     auto result = make_benchmark_result(
-        properties.deviceName,
-        std::to_string(properties.driverVersion),
+        std::string(properties.name),
+        std::to_string(properties.driver_version),
         resolution,
         render_resolution,
-        Swapchain::present_mode_name(renderer_.swapchain().present_mode()),
+        renderer_.present_mode_name(),
         std::string(to_string(renderer_.anti_aliasing())),
         std::string(renderer_.anti_aliasing_quality_name()),
         renderer_.instance_count(),
@@ -2447,7 +2425,6 @@ void Application::shutdown() noexcept {
     input_actions_.set_hardware_polling_enabled(false);
     audio_engine_.shutdown();
     renderer_.shutdown();
-    context_.shutdown();
     window_.reset();
     SDL_Quit();
     if (original_stdout_buffer_) {

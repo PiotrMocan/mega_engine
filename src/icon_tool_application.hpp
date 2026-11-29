@@ -1,16 +1,12 @@
 #pragma once
 
-#include "device_object.hpp"
+#include "gui_window.hpp"
 #include "editor_ui_kit.hpp"
 #include "icon_system.hpp"
 #include "project_system.hpp"
-#include "swapchain.hpp"
-#include "ui_texture_preview.hpp"
-#include "vulkan_context.hpp"
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
-#include <imgui_impl_vulkan.h>
 
 #include <array>
 #include <cstddef>
@@ -40,7 +36,7 @@ struct IconToolCliOptions {
     std::uint32_t width = 1240U;
     std::uint32_t height = 780U;
     bool validation = VCR_VALIDATION_DEFAULT != 0;
-    VkPresentModeKHR preferred_present_mode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+    PresentPreference preferred_present_mode = PresentPreference::immediate;
     std::uint32_t smoke_frames = 0U;
 };
 
@@ -59,15 +55,6 @@ public:
     [[nodiscard]] int run(int argc, char** argv);
 
 private:
-    static constexpr std::size_t frames_in_flight = 2U;
-
-    struct FrameSlot {
-        DeviceObject<VkCommandPool> command_pool{};
-        VkCommandBuffer command_buffer = VK_NULL_HANDLE;
-        DeviceObject<VkSemaphore> image_available{};
-        DeviceObject<VkFence> in_flight{};
-    };
-
     enum class BrowserTarget : std::uint8_t {
         none,
         project_folder,
@@ -88,10 +75,6 @@ private:
     [[nodiscard]] int run_cli_action(const IconToolCliOptions& options) const;
 
     void initialize_gui(const IconToolCliOptions& options);
-    void initialize_frame_resources();
-    void rebuild_present_semaphores();
-    void initialize_imgui_backend();
-    void shutdown_imgui_backend() noexcept;
     void handle_swapchain_resize();
     void main_loop();
     void process_event(const SDL_Event& event);
@@ -135,31 +118,18 @@ private:
     std::array<char, 512U> candidate_icon_buffer_{};
 
     std::unique_ptr<SDL_Window, IconToolWindowDeleter> window_{};
-    VulkanContext context_{};
-    Swapchain swapchain_{};
-    std::array<FrameSlot, frames_in_flight> frames_{};
-    DeviceObject<VkCommandPool> upload_command_pool_{};
-    std::vector<DeviceObject<VkSemaphore>> present_semaphores_{};
-    std::size_t frame_index_ = 0U;
+    GuiWindow surface_{};
     std::uint32_t rendered_frames_ = 0U;
     bool resize_requested_ = false;
     bool running_ = false;
     bool sdl_initialized_ = false;
-    bool imgui_vulkan_initialized_ = false;
+    bool gui_initialized_ = false;
 
-    VkFormat imgui_color_format_ = VK_FORMAT_UNDEFINED;
-    VkPipelineRenderingCreateInfo imgui_rendering_info_{
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
-        .colorAttachmentCount = 1U,
-        .pColorAttachmentFormats = nullptr,
-        .depthAttachmentFormat = VK_FORMAT_UNDEFINED,
-        .stencilAttachmentFormat = VK_FORMAT_UNDEFINED,
-    };
     EditorUiKit ui_kit_{};
 
-    UiTexturePreview current_preview_{};
-    UiTexturePreview candidate_preview_{};
-    std::vector<UiTexturePreview> retired_previews_{};
+    RenderPreview current_preview_{};
+    RenderPreview candidate_preview_{};
+    std::vector<RenderPreview> retired_previews_{};
     IconRgbaImage pending_current_rgba_{};
     IconRgbaImage pending_candidate_rgba_{};
     bool current_preview_dirty_ = false;

@@ -12,11 +12,10 @@
 #include "scene_document.hpp"
 #include "scene_history.hpp"
 #include "world_surface.hpp"
-#include "vulkan_context.hpp"
+#include "render_gui.hpp"
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
-#include <imgui_impl_vulkan.h>
 
 #include <array>
 #include <chrono>
@@ -122,7 +121,6 @@ public:
     EditorUi& operator=(const EditorUi&) = delete;
 
     void initialize(
-        VulkanContext& context,
         SDL_Window* main_window,
         Renderer& renderer,
         AudioEngine* audio_engine = nullptr,
@@ -146,7 +144,7 @@ public:
     [[nodiscard]] ImDrawData* end_frame() noexcept;
     void finish_platform_windows(bool render);
 
-    [[nodiscard]] std::optional<VkExtent2D>
+    [[nodiscard]] std::optional<RenderExtent>
         consume_viewport_resize(
             std::chrono::steady_clock::time_point now) noexcept;
     [[nodiscard]] FlyCameraInput camera_input() const noexcept {
@@ -346,8 +344,8 @@ public:
         std::string& error);
 
 private:
-    void initialize_vulkan_backend(Renderer& renderer);
-    void shutdown_vulkan_backend() noexcept;
+    void initialize_render_gui(Renderer& renderer);
+    void shutdown_render_gui() noexcept;
     void register_scene_texture(Renderer& renderer);
     void unregister_scene_texture() noexcept;
     void build_main_menu(
@@ -428,12 +426,12 @@ private:
         bool clicked_left,
         bool hovered) noexcept;
     void request_viewport_extent(
-        VkExtent2D extent,
+        RenderExtent extent,
         std::chrono::steady_clock::time_point now) noexcept;
 
     // Non-owning observers. EditorApplication owns both objects and shuts
     // EditorUi down before either lifetime ends.
-    VulkanContext* context_ = nullptr;
+    Renderer* renderer_ = nullptr;
     SDL_Window* main_window_ = nullptr;
     AudioEngine* audio_engine_ = nullptr;
     InputActionSystem* input_actions_ = nullptr;
@@ -463,23 +461,10 @@ private:
     std::string save_load_status_{};
     std::string save_load_error_{};
     std::vector<SkeletonDebugSegment> skeleton_wireframe_scratch_{};
-    VkDescriptorSet scene_texture_ = VK_NULL_HANDLE;
-    VkFormat imgui_color_format_ = VK_FORMAT_UNDEFINED;
-    VkPipelineRenderingCreateInfo imgui_rendering_info_{
-        .sType =
-            VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
-        .pNext = nullptr,
-        .viewMask = 0U,
-        .colorAttachmentCount = 1U,
-        .pColorAttachmentFormats = nullptr,
-        .depthAttachmentFormat = VK_FORMAT_UNDEFINED,
-        .stencilAttachmentFormat = VK_FORMAT_UNDEFINED,
-    };
+    RenderGui gui_{};
+    ImTextureID scene_texture_ = 0;
     std::uint64_t known_viewport_generation_ = 0U;
     std::uint64_t known_swapchain_generation_ = 0U;
-    VkFormat known_swapchain_format_ = VK_FORMAT_UNDEFINED;
-    std::uint32_t known_swapchain_image_count_ = 0U;
-    bool vulkan_backend_initialized_ = false;
     bool platform_windows_enabled_ = false;
     bool default_layout_initialized_ = false;
     bool reset_layout_requested_ = false;
@@ -548,8 +533,8 @@ private:
     std::array<char, 256> selected_name_buffer_{};
     SceneNodeId name_buffer_node_{};
 
-    VkExtent2D pending_viewport_extent_{1280U, 720U};
-    VkExtent2D requested_viewport_extent_{1280U, 720U};
+    RenderExtent pending_viewport_extent_{1280U, 720U};
+    RenderExtent requested_viewport_extent_{1280U, 720U};
     std::chrono::steady_clock::time_point
         viewport_extent_changed_at_{};
 

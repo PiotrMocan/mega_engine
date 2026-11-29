@@ -12,7 +12,6 @@
 #include "renderer.hpp"
 #include "renderer_gameplay_bridge.hpp"
 #include "scene_document.hpp"
-#include "vulkan_context.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -28,6 +27,8 @@
 #include <vector>
 
 namespace vcr {
+
+class FramePlugins;
 
 struct EditorWindowDeleter {
     void operator()(SDL_Window* window) const noexcept;
@@ -45,7 +46,7 @@ public:
 
 private:
     void initialize(const CliOptions& options);
-    void main_loop();
+    void main_loop(FramePlugins& plugins);
     void process_event(const SDL_Event& event);
     void process_mcp_commands();
     void execute_mcp_command(const McpCommand& command);
@@ -74,7 +75,6 @@ private:
         std::string_view relative_path = "saves/quicksave.vcrsave.json");
 
     std::unique_ptr<SDL_Window, EditorWindowDeleter> window_{};
-    VulkanContext context_{};
     Renderer renderer_{};
     SublevelStreaming sublevels_{};
     AudioEngine audio_engine_{};

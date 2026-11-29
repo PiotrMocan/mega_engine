@@ -1,7 +1,6 @@
 #include "project_manager_application.hpp"
 
-#include "image_barrier.hpp"
-#include "vulkan_common.hpp"
+#include "fatal.hpp"
 #include "window_icon_sdl.hpp"
 
 #include <imgui_impl_sdl3.h>
@@ -28,14 +27,6 @@ namespace vcr {
 namespace {
 
 using Json = nlohmann::json;
-
-void check_pm_imgui_vk_result(const VkResult result) {
-    if (result != VK_SUCCESS) {
-        fatal(
-            "Project Manager ImGui Vulkan error: " +
-            std::to_string(static_cast<int>(result)));
-    }
-}
 
 [[nodiscard]] std::string path_to_utf8_str(const std::filesystem::path& path) {
     const std::u8string u8 = path.u8string();
@@ -383,11 +374,11 @@ bool ProjectManagerApplication::parse_cli(
                 return false;
             }
             if (val == "auto" || val == "immediate") {
-                out.preferred_present_mode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+                out.preferred_present_mode = PresentPreference::immediate;
             } else if (val == "mailbox") {
-                out.preferred_present_mode = VK_PRESENT_MODE_MAILBOX_KHR;
+                out.preferred_present_mode = PresentPreference::mailbox;
             } else if (val == "fifo") {
-                out.preferred_present_mode = VK_PRESENT_MODE_FIFO_KHR;
+                out.preferred_present_mode = PresentPreference::fifo;
             } else {
                 error = "Unknown --present mode: " + std::string(val);
                 return false;
@@ -765,7 +756,7 @@ void ProjectManagerApplication::initialize_gui(
         "Vulkan Cube Project Manager",
         static_cast<int>(options.width),
         static_cast<int>(options.height),
-        SDL_WINDOW_VULKAN |
+        Renderer::window_flags() |
             SDL_WINDOW_RESIZABLE |
             SDL_WINDOW_HIGH_PIXEL_DENSITY));
     if (!window_) {
@@ -775,14 +766,7 @@ void ProjectManagerApplication::initialize_gui(
     apply_window_builtin_icon(
         window_.get(), BuiltinIconKind::project_manager);
 
-    context_.initialize(window_.get(), options.validation);
-    swapchain_.initialize(
-        context_,
-        window_.get(),
-        options.preferred_present_mode,
-        false);
-    initialize_frame_resources();
-    rebuild_present_semaphores();
+    surface_.initialize(window_.get(), options.validation, options.preferred_present_mode);
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -792,10 +776,11 @@ void ProjectManagerApplication::initialize_gui(
     io.IniFilename = nullptr;
 
     ui_kit_.initialize();
-    if (!ImGui_ImplSDL3_InitForVulkan(window_.get())) {
+    if (!RenderGui::initialize_platform(window_.get())) {
         fatal("Unable to initialize Dear ImGui SDL3 backend.");
     }
-    initialize_imgui_backend();
+    surface_.initialize_gui();
+    gui_initialized_ = true;
 
     copy_to_cstr_buffer(
         create_location_buffer_,
@@ -809,114 +794,6 @@ void ProjectManagerApplication::initialize_gui(
     running_ = true;
 }
 
-void ProjectManagerApplication::initialize_frame_resources() {
-    const VkDevice device = context_.device();
-    const VkCommandPoolCreateInfo upload_pool_info{
-        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-        .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
-        .queueFamilyIndex = context_.queue_families().graphics,
-    };
-    VK_CHECK(vkCreateCommandPool(
-        device,
-        &upload_pool_info,
-        nullptr,
-        upload_command_pool_.put(device, vkDestroyCommandPool)));
-
-    for (std::size_t i = 0U; i < frames_in_flight; ++i) {
-        FrameSlot& slot = frames_[i];
-        const VkCommandPoolCreateInfo pool_info{
-            .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-            .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
-            .queueFamilyIndex = context_.queue_families().graphics,
-        };
-        VK_CHECK(vkCreateCommandPool(
-            device,
-            &pool_info,
-            nullptr,
-            slot.command_pool.put(device, vkDestroyCommandPool)));
-
-        const VkCommandBufferAllocateInfo alloc_info{
-            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-            .commandPool = slot.command_pool.get(),
-            .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-            .commandBufferCount = 1U,
-        };
-        VK_CHECK(vkAllocateCommandBuffers(
-            device, &alloc_info, &slot.command_buffer));
-
-        const VkSemaphoreCreateInfo sem_info{
-            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-        };
-        VK_CHECK(vkCreateSemaphore(
-            device,
-            &sem_info,
-            nullptr,
-            slot.image_available.put(device, vkDestroySemaphore)));
-
-        const VkFenceCreateInfo fence_info{
-            .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-            .flags = VK_FENCE_CREATE_SIGNALED_BIT,
-        };
-        VK_CHECK(vkCreateFence(
-            device,
-            &fence_info,
-            nullptr,
-            slot.in_flight.put(device, vkDestroyFence)));
-    }
-}
-
-void ProjectManagerApplication::rebuild_present_semaphores() {
-    present_semaphores_.clear();
-    const std::size_t image_count = swapchain_.images().size();
-    present_semaphores_.resize(image_count);
-    const VkDevice device = context_.device();
-    const VkSemaphoreCreateInfo sem_info{
-        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-    };
-    for (std::size_t i = 0U; i < image_count; ++i) {
-        VK_CHECK(vkCreateSemaphore(
-            device,
-            &sem_info,
-            nullptr,
-            present_semaphores_[i].put(device, vkDestroySemaphore)));
-    }
-}
-
-void ProjectManagerApplication::initialize_imgui_backend() {
-    imgui_color_format_ = swapchain_.color_format();
-    imgui_rendering_info_.pColorAttachmentFormats = &imgui_color_format_;
-
-    ImGui_ImplVulkan_InitInfo init_info{};
-    init_info.ApiVersion = VK_API_VERSION_1_3;
-    init_info.Instance = context_.instance();
-    init_info.PhysicalDevice = context_.physical_device();
-    init_info.Device = context_.device();
-    init_info.QueueFamily = context_.queue_families().graphics;
-    init_info.Queue = context_.graphics_queue();
-    init_info.DescriptorPoolSize = 512U;
-    init_info.MinImageCount = 2U;
-    init_info.ImageCount =
-        static_cast<std::uint32_t>(swapchain_.images().size());
-    init_info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
-    init_info.PipelineInfoMain.PipelineRenderingCreateInfo =
-        imgui_rendering_info_;
-    init_info.UseDynamicRendering = true;
-    init_info.CheckVkResultFn = check_pm_imgui_vk_result;
-    init_info.MinAllocationSize = 1024U * 1024U;
-    if (!ImGui_ImplVulkan_Init(&init_info)) {
-        fatal("Unable to initialize Dear ImGui Vulkan backend.");
-    }
-    imgui_vulkan_initialized_ = true;
-}
-
-void ProjectManagerApplication::shutdown_imgui_backend() noexcept {
-    if (ImGui::GetCurrentContext() != nullptr &&
-        ImGui::GetIO().BackendRendererUserData != nullptr) {
-        ImGui_ImplVulkan_Shutdown();
-    }
-    imgui_vulkan_initialized_ = false;
-}
-
 void ProjectManagerApplication::handle_swapchain_resize() {
     int pixel_w = 0;
     int pixel_h = 0;
@@ -925,26 +802,21 @@ void ProjectManagerApplication::handle_swapchain_resize() {
         return;
     }
 
-    VK_CHECK(vkDeviceWaitIdle(context_.device()));
-    const VkFormat prev_format = swapchain_.color_format();
-    const std::size_t prev_count = swapchain_.images().size();
-    if (!swapchain_.recreate(options_.preferred_present_mode)) {
-        return;
-    }
+    const auto result = surface_.resize();
+    if (result == GuiWindow::Resize::deferred) return;
     resize_requested_ = false;
-    rebuild_present_semaphores();
-
-    if (swapchain_.color_format() != prev_format ||
-        swapchain_.images().size() != prev_count) {
-        for (UiTexturePreview& old : retired_icon_previews_) {
-            old.destroy(imgui_vulkan_initialized_);
+    if (result == GuiWindow::Resize::format_changed) {
+        for (RenderPreview& old : retired_icon_previews_) {
+            old.destroy(gui_initialized_);
         }
         retired_icon_previews_.clear();
         for (CachedProjectItem& item : items_) {
-            item.icon_preview.destroy(imgui_vulkan_initialized_);
+            item.icon_preview.destroy(gui_initialized_);
         }
-        shutdown_imgui_backend();
-        initialize_imgui_backend();
+        surface_.shutdown_gui();
+        gui_initialized_ = false;
+        surface_.initialize_gui();
+        gui_initialized_ = true;
         icon_previews_dirty_ = true;
     }
 }
@@ -1037,152 +909,16 @@ void ProjectManagerApplication::process_event(const SDL_Event& event) {
 }
 
 void ProjectManagerApplication::draw_frame() {
-    FrameSlot& frame = frames_[frame_index_];
-    const VkDevice device = context_.device();
-
-    const VkFence fence = frame.in_flight.get();
-    VK_CHECK(vkWaitForFences(device, 1U, &fence, VK_TRUE, UINT64_MAX));
-
     sync_gpu_icon_previews();
-
-    std::uint32_t image_index = 0U;
-    const VkResult acquire = vkAcquireNextImageKHR(
-        device,
-        swapchain_.handle(),
-        UINT64_MAX,
-        frame.image_available.get(),
-        VK_NULL_HANDLE,
-        &image_index);
-    if (acquire == VK_ERROR_OUT_OF_DATE_KHR) {
-        handle_swapchain_resize();
+    if (!surface_.begin_frame()) {
+        resize_requested_ = true;
         return;
     }
-    if (acquire != VK_SUCCESS && acquire != VK_SUBOPTIMAL_KHR) {
-        VK_CHECK(acquire);
-    }
-    if (acquire == VK_SUBOPTIMAL_KHR) {
-        resize_requested_ = true;
-    }
-
-    ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
     build_ui();
     ImGui::Render();
-    ImDrawData* const draw_data = ImGui::GetDrawData();
-
-    VK_CHECK(vkResetFences(device, 1U, &fence));
-    VK_CHECK(vkResetCommandPool(device, frame.command_pool.get(), 0U));
-
-    const VkCommandBuffer cmd = frame.command_buffer;
-    const VkCommandBufferBeginInfo begin_info{
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-    };
-    VK_CHECK(vkBeginCommandBuffer(cmd, &begin_info));
-
-    const VkImage color_image = swapchain_.images()[image_index];
-    transition_image(
-        cmd,
-        color_image,
-        VK_IMAGE_ASPECT_COLOR_BIT,
-        VK_IMAGE_LAYOUT_UNDEFINED,
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        VK_ACCESS_2_NONE,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-
-    const VkExtent2D extent = swapchain_.extent();
-    const VkRenderingAttachmentInfo color_attachment{
-        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-        .imageView = swapchain_.image_view(image_index),
-        .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-        .clearValue = VkClearValue{
-            .color = VkClearColorValue{{0.045F, 0.052F, 0.065F, 1.0F}},
-        },
-    };
-    const VkRenderingInfo rendering_info{
-        .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
-        .renderArea = VkRect2D{
-            .offset = {0, 0},
-            .extent = extent,
-        },
-        .layerCount = 1U,
-        .colorAttachmentCount = 1U,
-        .pColorAttachments = &color_attachment,
-    };
-    vkCmdBeginRendering(cmd, &rendering_info);
-    if (draw_data != nullptr) {
-        ImGui_ImplVulkan_RenderDrawData(draw_data, cmd);
-    }
-    vkCmdEndRendering(cmd);
-
-    transition_image(
-        cmd,
-        color_image,
-        VK_IMAGE_ASPECT_COLOR_BIT,
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-        VK_PIPELINE_STAGE_2_NONE,
-        VK_ACCESS_2_NONE);
-
-    VK_CHECK(vkEndCommandBuffer(cmd));
-
-    if (image_index >= present_semaphores_.size()) {
-        fatal("Swapchain image index exceeded present semaphore pool.");
-    }
-    const VkSemaphore render_finished = present_semaphores_[image_index].get();
-    const VkSemaphoreSubmitInfo wait_info{
-        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
-        .semaphore = frame.image_available.get(),
-        .stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-    };
-    const VkCommandBufferSubmitInfo cmd_info{
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
-        .commandBuffer = cmd,
-    };
-    const VkSemaphoreSubmitInfo signal_info{
-        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
-        .semaphore = render_finished,
-        .stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-    };
-    const VkSubmitInfo2 submit_info{
-        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
-        .waitSemaphoreInfoCount = 1U,
-        .pWaitSemaphoreInfos = &wait_info,
-        .commandBufferInfoCount = 1U,
-        .pCommandBufferInfos = &cmd_info,
-        .signalSemaphoreInfoCount = 1U,
-        .pSignalSemaphoreInfos = &signal_info,
-    };
-    VK_CHECK(vkQueueSubmit2(
-        context_.graphics_queue(), 1U, &submit_info, fence));
-
-    const VkSwapchainKHR sc_handle = swapchain_.handle();
-    const VkPresentInfoKHR present_info{
-        .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
-        .waitSemaphoreCount = 1U,
-        .pWaitSemaphores = &render_finished,
-        .swapchainCount = 1U,
-        .pSwapchains = &sc_handle,
-        .pImageIndices = &image_index,
-    };
-    const VkResult present =
-        vkQueuePresentKHR(context_.present_queue(), &present_info);
-    if (present == VK_ERROR_OUT_OF_DATE_KHR ||
-        present == VK_SUBOPTIMAL_KHR ||
-        resize_requested_) {
-        handle_swapchain_resize();
-    } else if (present != VK_SUCCESS) {
-        VK_CHECK(present);
-    }
-
-    frame_index_ = (frame_index_ + 1U) % frames_in_flight;
+    resize_requested_ = surface_.end_frame(ImGui::GetDrawData(), {0.045F, 0.052F, 0.065F, 1.0F});
     ++rendered_frames_;
     if (options_.smoke_frames > 0U &&
         rendered_frames_ >= options_.smoke_frames) {
@@ -1197,21 +933,16 @@ void ProjectManagerApplication::shutdown() noexcept {
         shipping_wake_.notify_all();
         shipping_worker_.join();
     }
-    if (context_.device() != VK_NULL_HANDLE) {
-        const VkResult idle = vkDeviceWaitIdle(context_.device());
-        if (idle != VK_SUCCESS) {
-            std::cerr << "Project Manager vkDeviceWaitIdle failed: "
-                      << static_cast<int>(idle) << '\n';
-        }
-    }
-    for (UiTexturePreview& old : retired_icon_previews_) {
-        old.destroy(imgui_vulkan_initialized_);
+    static_cast<void>(surface_.wait_idle());
+    for (RenderPreview& old : retired_icon_previews_) {
+        old.destroy(gui_initialized_);
     }
     retired_icon_previews_.clear();
     for (CachedProjectItem& item : items_) {
-        item.icon_preview.destroy(imgui_vulkan_initialized_);
+        item.icon_preview.destroy(gui_initialized_);
     }
-    shutdown_imgui_backend();
+    surface_.shutdown_gui();
+    gui_initialized_ = false;
     ui_kit_.shutdown();
     if (ImGui::GetCurrentContext() != nullptr) {
         if (ImGui::GetIO().BackendPlatformUserData != nullptr) {
@@ -1219,16 +950,7 @@ void ProjectManagerApplication::shutdown() noexcept {
         }
         ImGui::DestroyContext();
     }
-    upload_command_pool_.reset();
-    for (FrameSlot& slot : frames_) {
-        slot.in_flight.reset();
-        slot.image_available.reset();
-        slot.command_buffer = VK_NULL_HANDLE;
-        slot.command_pool.reset();
-    }
-    present_semaphores_.clear();
-    swapchain_.shutdown();
-    context_.shutdown();
+    surface_.shutdown();
     window_.reset();
     if (sdl_initialized_) {
         SDL_Quit();
@@ -1323,8 +1045,7 @@ void ProjectManagerApplication::refresh_cached_inspections() {
     if (!selected_index_ && !items_.empty()) {
         selected_index_ = 0U;
     }
-    if (context_.device() != VK_NULL_HANDLE &&
-        upload_command_pool_.get() != VK_NULL_HANDLE) {
+    if (surface_.ready()) {
         icon_previews_dirty_ = true;
     }
     sync_inspector_from_selection();
@@ -1334,14 +1055,13 @@ void ProjectManagerApplication::sync_gpu_icon_previews() {
     if (retired_icon_previews_.empty() && !icon_previews_dirty_) {
         return;
     }
-    if (context_.device() == VK_NULL_HANDLE ||
-        upload_command_pool_.get() == VK_NULL_HANDLE) {
+    if (!surface_.ready()) {
         return;
     }
 
-    VK_CHECK(vkDeviceWaitIdle(context_.device()));
-    for (UiTexturePreview& old : retired_icon_previews_) {
-        old.destroy(imgui_vulkan_initialized_);
+    if (!surface_.wait_idle()) throw std::runtime_error("Unable to wait for in-flight UI resources");
+    for (RenderPreview& old : retired_icon_previews_) {
+        old.destroy(gui_initialized_);
     }
     retired_icon_previews_.clear();
 
@@ -1367,13 +1087,10 @@ void ProjectManagerApplication::sync_gpu_icon_previews() {
                 preview_rgba = fallback_icon;
             }
             std::string upload_err;
-            static_cast<void>(item.icon_preview.upload(
-                context_,
-                upload_command_pool_.get(),
+            static_cast<void>(surface_.upload(item.icon_preview,
                 preview_rgba,
                 "ProjectManagerCardIcon",
-                upload_err,
-                imgui_vulkan_initialized_));
+                upload_err));
         }
         icon_previews_dirty_ = false;
     }
