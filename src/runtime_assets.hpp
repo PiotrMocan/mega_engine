@@ -18,6 +18,12 @@ struct RuntimeAssetRoot {
     std::string project_name{};
     std::string startup_scene_relative_path{canonical_scene_relative_path};
     bool project_owned = false;
+    bool project_keyboard_shortcuts = false;
+    std::string ocean_shader{};
+    bool temporal_anti_aliasing = false;
+    [[nodiscard]] std::filesystem::path ocean_shader_directory() const {
+        return ocean_shader.empty() ? std::filesystem::path{} : path / "shaders" / ocean_shader;
+    }
 };
 
 // Assets installed alongside a host are independent of the open game project.

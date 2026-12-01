@@ -1,4 +1,5 @@
 #include "character_studio_application.hpp"
+#include "character_hair_motion.hpp"
 
 #include "character_ai_bridge.hpp"
 #include "character_package.hpp"
@@ -705,6 +706,10 @@ void CharacterStudioApplication::draw_anatomy_right(
         actions.rebuild_preview = true;
     }
     if (ImGui::Checkbox("3D Beard Groom", &pkg.wardrobe.has_beard)) {
+        actions.mark_dirty = true;
+        actions.rebuild_preview = true;
+    }
+    if (ImGui::Checkbox("Hair Physics", &pkg.wardrobe.groom.physics)) {
         actions.mark_dirty = true;
         actions.rebuild_preview = true;
     }
@@ -1436,7 +1441,8 @@ void CharacterStudioApplication::draw_cook_left(
         dry_run_valid_ =
             !mesh.vertices.empty() &&
             !mesh.indices.empty() &&
-            mesh.skeleton.bones.size() == character_total_bone_count;
+            mesh.skeleton.bones.size() == character_total_bone_count +
+                (uses_character_hair_motion(sanitized.wardrobe) ? character_hair_bones.size() : 0U);
         if (dry_run_valid_) {
             dry_run_summary_ = "Valid dry-run build: " + sanitized.identity.slug +
                 " (" + std::to_string(mesh.vertices.size()) + " verts, " +
@@ -1703,6 +1709,10 @@ int CharacterStudioApplication::run_cli(const CharacterStudioCliArgs& args) {
             pkg.wardrobe.hair_style = *s;
             mutated = true;
         }
+    }
+    if (args.has_flag("hair-physics") || args.has_flag("no-hair-physics")) {
+        pkg.wardrobe.groom.physics = !args.has_flag("no-hair-physics");
+        mutated = true;
     }
     if (const auto v = args.find_option("hair-density")) {
         if (const auto value = parse_finite_float(*v)) {
@@ -2038,6 +2048,7 @@ void CharacterStudioApplication::print_cli_help() const {
         << "  --height / --musculature / --skin <#RRGGBB>\n"
         << "  --top / --bottom / --footwear / --hair / --material / --secondary-material\n"
         << "  --primary-color / --secondary-color / --accent-color / --footwear-color / --hair-color\n"
+        << "  --hair-physics / --no-hair-physics\n"
         << "  --hair-density <0.15..1.5> / --hair-length <0.6..1.4> / --hair-width <0.5..1.5>\n"
         << "  --hair-tip-color <RRGGBB> / --hair-tip-dye <0..1> / --hair-tip-start <0..0.95>\n"
         << "  --hair-clumping <0..1> / --hair-flyaways <0..1> / --hair-part <-1..1>\n"

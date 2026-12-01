@@ -161,6 +161,9 @@ void Application::initialize(const CliOptions& options) {
 
     set_crash_stage("project_and_assets_load");
     std::filesystem::path resolved_project_root{};
+    std::filesystem::path scene_asset_root{};
+    std::filesystem::path ocean_shader_directory;
+    auto initial_aa = options.anti_aliasing;
     std::filesystem::path resolved_project_icon{};
     if (!options.project_path.empty()) {
         const auto explicit_root = find_runtime_asset_root(options.project_path);
@@ -174,6 +177,9 @@ void Application::initialize(const CliOptions& options) {
     if (!options.lighting_room && options.scene_count == 0 && options.render_fixture == RenderFixture::none) {
         const auto asset_root = find_runtime_asset_root(options.project_path);
         if (!asset_root) fatal("Unable to locate the runtime assets directory.");
+        scene_asset_root = asset_root->path;
+        ocean_shader_directory = asset_root->ocean_shader_directory();
+        initial_aa = options.project_anti_aliasing(asset_root->temporal_anti_aliasing);
         project_name_ = asset_root->project_name;
         resolved_project_root = asset_root->project_root;
         resolved_project_icon = asset_root->project_icon_path;
@@ -206,12 +212,15 @@ void Application::initialize(const CliOptions& options) {
     const auto lighting = resolve_scene_lighting(options, scene_.lighting);
     set_crash_stage("renderer_init");
     renderer_.initialize(window_.get(), options.validation, options.present, options.initial_mode,
-                         options.instances, options.gpu_workload_iterations, options.anti_aliasing,
+                         options.instances, options.gpu_workload_iterations, initial_aa,
                          options.mcp_stdio, false,
                          options.render_fixture != RenderFixture::material_spheres &&
                              options.render_fixture != RenderFixture::subsurface_profiles,
-                         lighting, options.render_fixture, options.model_vertex_format);
-    renderer_.set_game_ui_font_atlas(default_game_ui_font_atlas());
+                         lighting, options.render_fixture, options.model_vertex_format, ocean_shader_directory);
+    std::string font_error;
+    if (!configure_project_overlay_font(scene_asset_root, project_overlay_font_, gameplay_, renderer_, font_error)) {
+        fatal(font_error);
+    }
     if (!renderer_.set_local_light_backend(options.local_light_backend)) {
         fatal("Invalid local-lighting backend");
     }
@@ -259,7 +268,7 @@ void Application::initialize(const CliOptions& options) {
                 }
             }
             std::string audio_err;
-            if (!audio_engine_.initialize(
+            if (!options.no_audio && !audio_engine_.initialize(
                     AudioEngineOptions{
                         .asset_root = root->path,
                         .enable_hardware_output = true,
@@ -655,6 +664,7 @@ void Application::restart_gameplay_session() {
         scene_instances_, scene_models_, scene_lights_);
     const auto root = find_runtime_asset_root(options_.project_path);
     if (root) sublevels_.configure(root->path, scene_.sublevels);
+    project_keyboard_shortcuts_ = root && root->project_keyboard_shortcuts;
     std::string error;
     if (root && !renderer_.update_editor_scene(view, root->path, error)) {
         fatal(error);
@@ -727,6 +737,7 @@ void Application::initialize_gameplay(const SceneRenderView& initial_view) {
     const auto root = find_runtime_asset_root(options_.project_path);
     gameplay_.set_content_asset_root(
         root ? root->path : std::filesystem::path{});
+    project_keyboard_shortcuts_ = root && root->project_keyboard_shortcuts;
     if (!options_.locale.empty()) {
         static_cast<void>(gameplay_.localization().set_locale(options_.locale));
     }
@@ -1057,7 +1068,8 @@ void Application::process_event(const SDL_Event& event) {
         }
     }
     const auto key = input_key_from_sdl(event.key.key);
-    if (gameplay_.active() && (event.key.key == SDLK_F9 || event.key.key == SDLK_F10)) {
+    if (gameplay_.active() && !(project_keyboard_shortcuts_ && loaded_game_module_.is_loaded()) &&
+        (event.key.key == SDLK_F9 || event.key.key == SDLK_F10)) {
         if (const auto root = find_runtime_asset_root(options_.project_path)) {
             const auto path = root->path / "saves/quicksave.vcrsave.json";
             std::string error;
@@ -1076,6 +1088,7 @@ void Application::process_event(const SDL_Event& event) {
 void Application::handle_key_action(
     const McpInputKey key,
     const bool allow_quit) {
+    if (gameplay_.active() && project_keyboard_shortcuts_ && loaded_game_module_.is_loaded()) return;
     switch (key) {
     case McpInputKey::escape:
         if (gameplay_.active() && gameplay_.game_ui().handles_escape_key()) {
@@ -1161,6 +1174,20 @@ void Application::apply_mcp_key(
     case McpInputKey::space: mapped = InputKey::space; break;
     case McpInputKey::shift: mapped = InputKey::left_shift; break;
     case McpInputKey::p: mapped = InputKey::p; break;
+    case McpInputKey::escape: mapped = InputKey::escape; break;
+    case McpInputKey::r: mapped = InputKey::r; break;
+    case McpInputKey::f: mapped = InputKey::f; break;
+    case McpInputKey::q: mapped = InputKey::q; break;
+    case McpInputKey::control: mapped = InputKey::left_ctrl; break;
+    case McpInputKey::v: mapped = InputKey::v; break;
+    case McpInputKey::digit_1: mapped = InputKey::digit_1; break;
+    case McpInputKey::digit_2: mapped = InputKey::digit_2; break;
+    case McpInputKey::digit_3: mapped = InputKey::digit_3; break;
+    case McpInputKey::f6: mapped = InputKey::f6; break;
+    case McpInputKey::f7: mapped = InputKey::f7; break;
+    case McpInputKey::f8: mapped = InputKey::f8; break;
+    case McpInputKey::arrow_up: mapped = InputKey::up; break;
+    case McpInputKey::arrow_down: mapped = InputKey::down; break;
     default: break;
     }
     if (mapped != InputKey::none) {
@@ -1487,6 +1514,7 @@ void Application::execute_mcp_command(const McpCommand& command) {
             Json{
                 {"running", running_},
                 {"mcp_running", mcp_server_.running()},
+                {"audio_hardware_output", audio_engine_.hardware_output_active()},
                 {"benchmark", options_.benchmark},
                 {"render",
                  Json{

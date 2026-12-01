@@ -210,6 +210,14 @@ public:
         FlyCamera& output_camera,
         std::string& error,
         const RuntimeTransformSink& transform_sink = {});
+    using ProjectSaveValidator = bool (*)(std::string_view, std::string&);
+    [[nodiscard]] bool load_checked_game_state(
+        const std::filesystem::path& path,
+        const SceneDocument& scene,
+        FlyCamera& output_camera,
+        std::string& error,
+        ProjectSaveValidator validate,
+        const RuntimeTransformSink& transform_sink = {});
 
     [[nodiscard]] GameplayWorld& gameplay_world() noexcept {
         return gameplay_world_;
@@ -345,6 +353,8 @@ public:
     [[nodiscard]] SceneNodeId player_node() const noexcept {
         return player_node_;
     }
+    // Call during input to put an unattached player at a new world-space spawn.
+    [[nodiscard]] bool relocate_player(glm::vec3 feet, float facing_yaw) noexcept;
     [[nodiscard]] const CharacterController& character() const noexcept {
         return character_;
     }

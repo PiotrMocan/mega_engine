@@ -8,6 +8,7 @@
 #include "game_module_loader.hpp"
 #include "gameplay_session.hpp"
 #include "icon_system.hpp"
+#include "ocean_shader.hpp"
 #include "png_encoder.hpp"
 #include "prefab_io.hpp"
 #include "project_system.hpp"
@@ -495,7 +496,30 @@ void test_shipping_runtime_content_and_rollback() {
     }
     const auto destination = temp.path() / std::filesystem::path(u8"готовая игра") / "game";
     vcr::ShipProjectResult shipped;
+    const auto manifest_path = project / vcr::project_manifest_filename;
+    vcr::ProjectManifest manifest;
+    REQUIRE_MSG(vcr::load_project_manifest(manifest_path, manifest, error), error);
+    manifest.ocean_shader = "../outside";
+    REQUIRE(!vcr::save_project_manifest(manifest, manifest_path, error));
+    manifest.ocean_shader = "harbour";
+    manifest.temporal_anti_aliasing = true;
+    REQUIRE_MSG(vcr::save_project_manifest(manifest, manifest_path, error), error);
+    REQUIRE(!vcr::ship_project(project, destination, shipped, error));
+    REQUIRE(!std::filesystem::exists(destination));
+    const auto shader_dir = std::filesystem::path("assets/shaders/harbour");
+    const auto bin = vcr::executable_directory();
+    REQUIRE(bin.has_value());
+    for (const auto variant : vcr::ocean_shader_files) {
+        write_bytes_file(project / shader_dir / variant, read_binary_file(*bin / "shaders" / variant));
+    }
     REQUIRE_MSG(vcr::ship_project(project, destination, shipped, error), error);
+    for (const auto variant : vcr::ocean_shader_files) {
+        REQUIRE(read_binary_file(destination / shader_dir / variant) ==
+                read_binary_file(project / shader_dir / variant));
+    }
+    vcr::ProjectManifest installed;
+    REQUIRE_MSG(vcr::load_project_manifest(destination / vcr::project_manifest_filename, installed, error), error);
+    REQUIRE(installed.temporal_anti_aliasing && installed.ocean_shader == manifest.ocean_shader);
     REQUIRE(shipped.output_directory == std::filesystem::canonical(destination));
     REQUIRE(std::filesystem::is_regular_file(shipped.executable_path));
     REQUIRE(std::filesystem::is_regular_file(destination / "vcr_engine.dll"));

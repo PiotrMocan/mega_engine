@@ -92,6 +92,14 @@ int main() {
                    gpu.direction_type.w == 1.0F && gpu.color_intensity.w == 120.0F,
                "GPU local light ignores node scale for direction and range");
 
+        const auto photometry = gpu.color_intensity;
+        const auto cone = gpu.spot_scale_offset;
+        expect(set_punctual_light_pose(gpu, {1, 3, 4}, {-2, 0, 0}) &&
+               gpu.position_range == glm::vec4(1, 3, 4, 4) && gpu.direction_type == glm::vec4(-1, 0, 0, 1) &&
+               gpu.color_intensity == photometry && gpu.spot_scale_offset == cone,
+               "moving a gameplay light retains its authored photometry and cone");
+        expect(!set_punctual_light_pose(gpu, {9, 8, 7}, {0, 0, 0}) && gpu.position_range.x == 1,
+               "a degenerate light pose preserves the last valid light");
         spot.outer_cone_degrees = spot.inner_cone_degrees;
         expect(!valid_punctual_light(spot, PunctualLightType::spot) &&
                    !make_gpu_punctual_light(spot, PunctualLightType::spot, world, gpu),

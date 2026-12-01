@@ -1,5 +1,6 @@
 #include "vulkan_renderer.hpp"
 #include "gpu_grass.hpp"
+#include "ocean_shader.hpp"
 #include "camera_projection.hpp"
 #include "image_barrier.hpp"
 
@@ -754,7 +755,11 @@ void VulkanRenderer::initialize(VulkanContext &context, SDL_Window *window,
                           const AntiAliasingSettings initial_anti_aliasing,
                           const bool enable_screenshot_capture, const bool enable_editor_output,
                           const bool enable_authored_scene, const LightingSettings lighting,
-                          const RenderFixture fixture, const ModelVertexFormat model_vertices) {
+                          const RenderFixture fixture, const ModelVertexFormat model_vertices,
+                          const std::filesystem::path& ocean_shader_directory) {
+    ocean_shader_directory_ = ocean_shader_directory;
+    if (!ocean_shader_directory_.empty())
+        std::clog << "Project ocean shader: " << ocean_shader_directory_ << '\n';
     context_ = &context;
     window_ = window;
     lighting_settings_ = lighting;
@@ -3183,9 +3188,12 @@ bool VulkanRenderer::update_editor_scene(
     alpha_masked_model_instances_ = 0U;
     scene_metadata_.clear();
     local_lights_.clear();
+    local_light_bindings_.clear();
     for (const ScenePunctualLight& light : view.local_lights) {
+        if (light.id) local_light_bindings_.push_back({light.id, local_lights_.size()});
         local_lights_.push_back(light.gpu);
     }
+    std::ranges::sort(local_light_bindings_, {}, [](const LocalLightBinding& b) { return b.id.index; });
     ++local_light_revision_;
     if (local_light_revision_ == 0U) {
         ++local_light_revision_;
@@ -6872,8 +6880,8 @@ void VulkanRenderer::update_frame_uniform(
 }
 
 ShaderModule VulkanRenderer::load_shader(const std::filesystem::path& path) const {
-    const auto full_path = resolve_engine_shader_path(
-        sdl_base_directory(), path);
+    const auto full_path = path.is_absolute() ? path : resolve_engine_shader_path(sdl_base_directory(), path);
+    const bool project_ocean = !ocean_shader_directory_.empty() && path.parent_path() == ocean_shader_directory_;
 
     std::ifstream input(full_path, std::ios::binary | std::ios::ate);
     if (!input) {
@@ -6881,7 +6889,8 @@ ShaderModule VulkanRenderer::load_shader(const std::filesystem::path& path) cons
         fatal("Missing shader binary.");
     }
     const auto byte_count = input.tellg();
-    if (byte_count <= 0 || (byte_count % 4) != 0) {
+    if (byte_count <= 0 || (byte_count % 4) != 0 ||
+        (project_ocean && byte_count > 16 * 1024 * 1024)) {
         fatal("Invalid SPIR-V byte count.");
     }
     std::vector<std::uint32_t> words(
@@ -6890,6 +6899,10 @@ ShaderModule VulkanRenderer::load_shader(const std::filesystem::path& path) cons
     input.read(
         reinterpret_cast<char*>(words.data()),
         static_cast<std::streamsize>(byte_count));
+    if (project_ocean && !has_fragment_main(words)) {
+        std::cerr << "Invalid project ocean shader: " << full_path << '\n';
+        fatal("Ocean shader needs a SPIR-V fragment entry point named main.");
+    }
     if (!input) {
         fatal("Unable to read SPIR-V shader.");
     }
@@ -8635,7 +8648,7 @@ void VulkanRenderer::create_pipeline() {
         const auto create_ocean = [&](VkGraphicsPipelineCreateInfo info,
                                       const char* shader, const char* name,
                                       const bool subsurface = false) {
-            const VkShaderModule fragment = cached_shader(shader);
+            const VkShaderModule fragment = cached_shader(ocean_shader_directory_ / shader);
             auto stages = sky_stages;
             stages[1].module = fragment;
             auto depth = sky_depth_stencil;

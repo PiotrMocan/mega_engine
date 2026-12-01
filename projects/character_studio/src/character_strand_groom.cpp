@@ -1,10 +1,13 @@
 #include "character_strand_groom.hpp"
+#include "character_hair_contact.hpp"
+#include "character_hair_motion.hpp"
 
 #include <glm/geometric.hpp>
 #include <glm/gtc/constants.hpp>
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -516,8 +519,9 @@ void emit_twisted_ribbon_strand(
     const float twist_step_rad,
     const glm::vec3& macro_center,
     const CookedSkinVertex& root_skin,
-    const CookedSkinVertex* tip_skin_opt,
-    CharacterStrandGroomMesh& out) {
+    CharacterStrandGroomMesh& out,
+    const glm::vec3 root_normal = {},
+    std::span<const CookedSkinVertex> point_skin = {}) {
     if (pts.size() < 2U) {
         return;
     }
@@ -561,7 +565,13 @@ void emit_twisted_ribbon_strand(
 
         // Golden-angle twist ensures strand never disappears completely edge-on
         const float ang = twist_phase + static_cast<float>(i) * twist_step_rad;
-        const glm::vec3 width_dir = side * std::cos(ang) + binorm * std::sin(ang);
+        glm::vec3 width_dir = side * std::cos(ang) + binorm * std::sin(ang);
+        if (i == 0 && glm::dot(root_normal, root_normal) > 0.F) {
+            // Both edges of the follicle lie in the skin plane.
+            auto flat = safe_normalize(glm::cross(root_normal, tang), ref_side);
+            if (glm::dot(flat, width_dir) < 0.F) flat = -flat;
+            width_dir = flat;
+        }
 
         // Root taper slightly + sharp organic keratin taper toward tip
         const float root_ramp = std::clamp(v_t * 6.5F, 0.78F, 1.0F);
@@ -578,9 +588,7 @@ void emit_twisted_ribbon_strand(
         const float uv_v = 0.02F + 0.96F * v_t;
         const float encoded_u =
             static_cast<float>(clump_id + 1U) + std::clamp(half_w / 0.004F, 0.001F, 0.998F);
-        const CookedSkinVertex sk = (tip_skin_opt != nullptr)
-            ? blend_skin_pair(root_skin, *tip_skin_opt, v_t)
-            : root_skin;
+        const CookedSkinVertex& sk = point_skin.empty() ? root_skin : point_skin[i];
 
         const glm::vec3 left_pos = pts[i] - width_dir * half_w;
         const glm::vec3 right_pos = pts[i] + width_dir * half_w;
@@ -616,6 +624,7 @@ void emit_twisted_ribbon_strand(
 
 struct RootTriangleSample {
     glm::vec3 pos{0.0F};
+    glm::vec3 face_normal{0.F, 1.F, 0.F};
     glm::vec3 normal{0.0F, 1.0F, 0.0F};
     CookedSkinVertex skin{};
     bool valid = false;
@@ -677,7 +686,8 @@ void build_weighted_triangle_cdf(
     const glm::vec3& p1 = positions[t[1]];
     const glm::vec3& p2 = positions[t[2]];
     res.pos = p0 * bary.x + p1 * bary.y + p2 * bary.z;
-    res.normal = safe_normalize(glm::cross(p1 - p0, p2 - p0), glm::vec3(0.0F, 1.0F, 0.0F));
+    res.face_normal = safe_normalize(glm::cross(p1 - p0, p2 - p0), glm::vec3(0.0F, 1.0F, 0.0F));
+    res.normal = res.face_normal;
     if (normals.size() == positions.size()) {
         res.normal = safe_normalize(normals[t[0]] * bary.x + normals[t[1]] * bary.y + normals[t[2]] * bary.z, res.normal);
     }
@@ -748,6 +758,7 @@ void for_each_stratified_triangle_sample(
             const glm::vec3 bary(1.0F - u - v, u, v);
             RootTriangleSample s{};
             s.pos = p0 * bary.x + p1 * bary.y + p2 * bary.z;
+            s.face_normal = face_n;
             s.normal = face_n;
             if (normals.size() == positions.size()) {
                 s.normal = safe_normalize(normals[t[0]] * bary.x + normals[t[1]] * bary.y + normals[t[2]] * bary.z, face_n);
@@ -818,7 +829,6 @@ void generate_scalp_groom(
         std::array<glm::vec3, 29U> pts{};
         std::uint32_t segs = 6U;
         glm::vec3 root_normal{0.0F, 1.0F, 0.0F};
-        CookedSkinVertex skin{};
         float half_w = 0.0014F;
         float tip_scale = 0.10F;
         std::uint32_t children = 9U;
@@ -927,7 +937,6 @@ void generate_scalp_groom(
         GuideCurve g{};
         g.segs = guide_segs;
         g.root_normal = root.normal;
-        g.skin = root.skin;
         g.is_pony_tail = false;
 
         const glm::vec3 start = root.pos;
@@ -1125,11 +1134,6 @@ void generate_scalp_groom(
     if (in.hair_style == HairStyle::ponytail && guides.size() >= kScalpClumpCount) {
         const std::uint32_t tail_count = 72U;
         const std::uint32_t start_tail = kScalpClumpCount - tail_count;
-        const CookedSkinVertex tail_skin = interpolate_skin(
-            CookedSkinVertex{{6U, 5U, 4U, 0U}, {0.65F, 0.25F, 0.10F, 0.0F}},
-            CookedSkinVertex{{6U, 0U, 0U, 0U}, {1.0F, 0.0F, 0.0F, 0.0F}},
-            CookedSkinVertex{{5U, 4U, 0U, 0U}, {0.6F, 0.4F, 0.0F, 0.0F}},
-            glm::vec3(0.7F, 0.3F, 0.0F));
         for (std::uint32_t ti = 0U; ti < tail_count; ++ti) {
             GuideCurve& g = guides[start_tail + ti];
             g.is_pony_tail = true;
@@ -1137,7 +1141,6 @@ void generate_scalp_groom(
             g.children = 16U;
             g.half_w = 0.00110F * s;
             g.clump_radius = 0.0045F * s;
-            g.skin = tail_skin;
             const float ang = rng.next_float(0.0F, glm::two_pi<float>());
             const float rad = std::sqrt(rng.next_float()) * 0.011F * s;
             glm::vec3 cur = pony_tie + glm::vec3(std::cos(ang) * rad, std::sin(ang) * rad, 0.0F);
@@ -1193,11 +1196,19 @@ void generate_scalp_groom(
         reserve_strands = 8500U;
     }
 
-    base_follicle_count = static_cast<std::uint32_t>(std::lround(static_cast<float>(base_follicle_count) * settings.density));
+    // Spend a share of the extra density on short, overlapping fibers. Two
+    // segments per basal fiber keep the original per-style triangle budget.
+    const float dense_blend = smoothstep_local(settings.density, 1.F, 1.5F);
+    const float extra_follicles = static_cast<float>(base_follicle_count) * std::max(0.F, settings.density - 1.F);
+    const auto replaced = static_cast<std::uint32_t>(std::lround(extra_follicles * 0.80F * dense_blend));
+    const auto undercoat_count = replaced * segs / 2U;
+    base_follicle_count = static_cast<std::uint32_t>(std::lround(
+        static_cast<float>(base_follicle_count) * settings.density)) - replaced;
     reserve_strands = static_cast<std::uint32_t>(std::ceil(static_cast<float>(reserve_strands) * settings.density)) +
         static_cast<std::uint32_t>(in.scalp_triangles.size());
-    out.vertices.reserve(out.vertices.size() + static_cast<std::size_t>(reserve_strands) * (segs + 1U) * 2U);
-    out.skin_vertices.reserve(out.skin_vertices.size() + static_cast<std::size_t>(reserve_strands) * (segs + 1U) * 2U);
+    out.vertices.reserve(out.vertices.size() + static_cast<std::size_t>(reserve_strands - replaced) * (segs + 1U) * 2U +
+        static_cast<std::size_t>(undercoat_count) * 6U);
+    out.skin_vertices.reserve(out.vertices.capacity());
     out.indices.reserve(out.indices.size() + static_cast<std::size_t>(reserve_strands) * segs * 6U);
 
     const float sigma = 0.015F * s;
@@ -1210,6 +1221,96 @@ void generate_scalp_groom(
             static_cast<float>(g.segs);
         const auto i0 = std::min(static_cast<std::uint32_t>(sample), g.segs);
         return glm::mix(g.pts[i0], g.pts[std::min(i0 + 1U, g.segs)], sample - static_cast<float>(i0));
+    };
+
+    const CharacterHairContact surface(in);
+    auto emit_scalp_ribbon = [&](std::span<glm::vec3> points, std::uint32_t cid, float width,
+            float tip_scale, float phase, float twist, const CookedSkinVertex& skin, glm::vec3 root_normal,
+            bool movable) {
+        constexpr float skin_margin = 0.00035F;
+        std::array<float, 8> travel{};
+        std::array<CookedSkinVertex, 8> skins{};
+        skins.fill(skin);
+        assert(points.size() <= skins.size());
+        const bool dynamic = settings.physics && movable;
+        const float range = character_hair_max_travel + width + skin_margin;
+        float arc = 0.F;
+        for (std::size_t k = 1; k < points.size(); ++k) {
+            auto& point = points[k];
+            const auto previous = points[k - 1];
+            const float t = static_cast<float>(k) / static_cast<float>(points.size() - 1);
+            const float radius = skin_margin + width * glm::mix(1.F, tip_scale, t);
+            // Check the emitted chord after all style clamps, including the first
+            // chord out of the follicle. Its two endpoints alone can straddle a ridge.
+            const float length = glm::length(point - previous);
+            const int steps = std::clamp(static_cast<int>(std::ceil(length / (0.006F * s))), 1, 12);
+            float slack = range;
+            for (int j = 1; j <= steps; ++j) {
+                const float u = static_cast<float>(j) / static_cast<float>(steps);
+                const float clearance = k == 1 ? radius * u : radius;
+                const auto hit = surface.nearest(glm::mix(previous, point, u), range);
+                if (hit.distance < clearance) {
+                    const float correction = (clearance - hit.distance) / u;
+                    if (correction > 0.012F * s) return; // Discontinuous guide across an ear fold.
+                    point += hit.normal * correction;
+                }
+                slack = std::min(slack, std::max(0.F, hit.distance - clearance));
+            }
+            if (glm::length(point - previous) > 0.060F * s) return;
+            // Closely spaced folds of the outer ear can lie between samples.
+            // Verify the final chord after the last endpoint correction.
+            const glm::vec3 mid = 0.5F * (previous + point);
+            if (long_style && k > 1 && std::abs(mid.x - head_c.x) > 0.045F * s &&
+                std::abs(mid.y - in.eye_l.y) < 0.070F * s && std::abs(mid.z - in.head_center.z) < 0.085F * s) {
+                const float start_t = static_cast<float>(k - 1) / static_cast<float>(points.size() - 1);
+                const float swept_width = width * glm::mix(tip_scale, 1.F, std::pow(1.F - start_t, 0.75F));
+                if (!surface.clears_segment(previous, point, swept_width)) return;
+                if (dynamic && slack > 0.F && !surface.clears_segment(previous, point, swept_width + slack))
+                    slack = 0.F;
+            }
+            // Loose ends resting on the nape follow the neck surface through head
+            // turns. A root-only bind would carry them through the posed neck.
+            if (long_style && point.y < col.eye_l.y - 0.040F * s) {
+                const float reach = 0.035F * s;
+                const auto contact = surface.nearest(point, reach);
+                if (contact.face != SIZE_MAX) {
+                    const auto [indices, bary] = surface.attachment(point, contact);
+                    const auto local_skin = interpolate_skin(in.body_skin[indices[0]], in.body_skin[indices[1]],
+                        in.body_skin[indices[2]], bary);
+                    const float influence = smoothstep_local(col.eye_l.y - point.y, 0.040F * s, 0.080F * s) *
+                        (1.F - smoothstep_local(contact.distance, 0.012F * s, reach)) *
+                        smoothstep_local(t, 0.F, 0.30F);
+                    skins[k] = blend_skin_pair(skin, local_skin, influence);
+                }
+            }
+            arc += length;
+            if (dynamic) {
+                const float budget = std::clamp(slack - 0.0005F, 0.F, character_hair_max_travel);
+                travel[k - 1] = std::min(travel[k - 1], budget);
+                travel[k] = std::min(budget, character_hair_max_travel * smoothstep_local(arc, 0.F, 0.10F));
+            }
+        }
+        if (dynamic) {
+            const auto end = points.back() - head_c;
+            const auto zone = -end.z > std::abs(end.x) ? 2U : (end.x >= 0.F ? 0U : 1U);
+            const auto joint = static_cast<std::uint16_t>(character_total_bone_count + zone);
+            for (std::size_t i = 0; i < points.size(); ++i) {
+                auto& binding = skins[i];
+                // Split only the head's influence. Neck and facial skinning continue
+                // to deform this ribbon exactly as they did in its contact pose.
+                const auto head = std::find(binding.joints.begin(), binding.joints.end(), 6U);
+                const auto empty = std::find(binding.weights.begin(), binding.weights.end(), 0.F);
+                if (head == binding.joints.end() || empty == binding.weights.end() || travel[i] <= 0.F) continue;
+                const auto h = head - binding.joints.begin(), slot = empty - binding.weights.begin();
+                const float weight = binding.weights[h] * travel[i] / character_hair_max_travel;
+                binding.joints[slot] = joint;
+                binding.weights[slot] = weight;
+                binding.weights[h] -= weight;
+            }
+        }
+        emit_twisted_ribbon_strand(points, cid, width, tip_scale, phase, twist, head_c, skin, out,
+            root_normal, std::span<const CookedSkinVertex>(skins).first(points.size()));
+        ++out.scalp_strand_count;
     };
 
     auto emit_interpolated_follicle = [&](const RootTriangleSample& foll) {
@@ -1420,10 +1521,9 @@ void generate_scalp_groom(
         const float phase = -0.5F * static_cast<float>(segs) * twist_step + rng.next_float(-0.42F, 0.42F);
         const float edge_width = in.hair_style == HairStyle::short_crop ? 1.F : glm::mix(0.35F, 1.F, growth);
         const float len_w = base_hw * edge_width * settings.width * rng.next_float(0.84F, 1.16F);
-        emit_twisted_ribbon_strand(
-            strand_pts, cid, len_w, guides[chosen_g].tip_scale, phase, twist_step,
-            head_c, foll.skin, nullptr, out);
-        ++out.scalp_strand_count;
+        // The pulled-back section and the tie form a fixed anchor for the free tail.
+        emit_scalp_ribbon(strand_pts, cid, len_w, guides[chosen_g].tip_scale, phase, twist_step,
+            foll.skin, foll.face_normal, in.hair_style != HairStyle::ponytail);
     };
 
     for_each_stratified_triangle_sample(
@@ -1455,8 +1555,31 @@ void generate_scalp_groom(
         }
     }
 
+    // Additional short fibers cross the part underneath the styled locks. They
+    // have their own seed and lie flat against the scalp, leaving the hairline feathered.
+    SplitMix64 undercoat_rng{in.seed ^ 0xc8231da73b10e9fdULL};
+    for_each_stratified_triangle_sample(in.scalp_triangles, cdf, in.body_positions, in.body_skin,
+        undercoat_count, undercoat_rng, [&](const RootTriangleSample& root) {
+            if (growth_weight(root) <= 0.F) return;
+            // Stop the lower layer inside the hairline so sparse individual
+            // follicles still define the edge at the temples and nape.
+            const float growth = character_scalp_growth_weight(root.pos - glm::vec3(0.F, 0.007F * s, 0.F),
+                in.gender, in.head_center, 0.5F * (in.eye_l.y + in.eye_r.y), in.neck_center.y, in.head_scale);
+            if (undercoat_rng.next_float() >= growth * growth) return;
+            const glm::vec3 comb(0.20F * settings.part, -0.48F, -0.85F);
+            const glm::vec3 tangent = safe_normalize(comb - root.normal * glm::dot(comb, root.normal),
+                glm::vec3(1.F, 0.F, 0.F));
+            const float length = undercoat_rng.next_float(0.009F, 0.015F) * s * growth;
+            const float width = 0.0011F * settings.width * s * growth;
+            std::array<glm::vec3, 3> points{root.pos,
+                root.pos + tangent * (0.5F * length) + root.normal * (width + 0.0008F * s),
+                root.pos + tangent * length + root.normal * (width + 0.0003F * s)};
+            const auto cid = static_cast<std::uint32_t>(undercoat_rng.next() % kScalpClumpCount);
+            emit_scalp_ribbon(points, cid, width, 0.15F, 0.F, 0.05F, root.skin, root.face_normal, false);
+        }, scalp_normals);
+
     if (in.hair_style == HairStyle::ponytail) {
-        const CookedSkinVertex pony_tip_skin{{4U, 5U, 6U, 0U}, {0.45F, 0.35F, 0.20F, 0.0F}};
+        const CookedSkinVertex tie_skin{{6U, 0U, 0U, 0U}, {1.F, 0.F, 0.F, 0.F}};
         for (std::uint32_t cidx = 0U; cidx < guides.size(); ++cidx) {
             const GuideCurve& g = guides[cidx];
             if (!g.is_pony_tail) {
@@ -1488,10 +1611,8 @@ void generate_scalp_groom(
                 const float twist_step = rng.next_float(0.30F, 0.32F);
                 const float phase = -0.5F * static_cast<float>(segs) * twist_step + rng.next_float(-0.42F, 0.42F);
                 const float len_w = g.half_w * settings.width * rng.next_float(0.84F, 1.16F);
-                emit_twisted_ribbon_strand(
-                    strand_pts, cid, len_w, g.tip_scale, phase, twist_step,
-                    head_c, g.skin, &pony_tip_skin, out);
-                ++out.scalp_strand_count;
+                emit_scalp_ribbon(strand_pts, cid, len_w, g.tip_scale, phase, twist_step,
+                    tie_skin, {}, true);
             }
         }
     }
@@ -1648,7 +1769,7 @@ void generate_eyebrow_grooms(
                 const CookedSkinVertex sk = blend_skin_pair(in.body_skin[v0], in.body_skin[v1], lt);
                 emit_twisted_ribbon_strand(
                     pts, cid, base_brow_half_w * border_taper, 0.28F, brow_phase,
-                    0.10F, brow_center, sk, nullptr, out);
+                    0.10F, brow_center, sk, out);
                 ++out.brow_strand_count;
             }
         }
@@ -1725,7 +1846,7 @@ void generate_eyelash_grooms(
                     const float w = (is_lower == 0 ? 0.000095F : 0.000065F) * s;
                     emit_twisted_ribbon_strand(
                         pts, cid, w, 0.16F, lash_phase,
-                        0.20F, eye_c, sk, nullptr, out);
+                        0.20F, eye_c, sk, out);
                     ++out.lash_strand_count;
                 }
             }
@@ -1903,7 +2024,7 @@ void generate_beard_groom(
         if (emit_geometry) {
             emit_twisted_ribbon_strand(
                 pts, cid, half_w, 0.18F, twist_phase,
-                twist_step, center, sample.skin, nullptr, out);
+                twist_step, center, sample.skin, out);
             ++out.beard_strand_count;
         }
     };

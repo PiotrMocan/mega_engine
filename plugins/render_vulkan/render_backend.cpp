@@ -10,12 +10,13 @@ SDL_WindowFlags Renderer::window_flags() noexcept { return SDL_WINDOW_VULKAN; }
 void Renderer::initialize(SDL_Window* window, bool validation, PresentPreference present, RunMode mode,
                           std::uint32_t instances, std::uint32_t workload, AntiAliasingSettings aa,
                           bool capture, bool editor, bool authored, LightingSettings lighting,
-                          RenderFixture fixture, ModelVertexFormat vertices) {
+                          RenderFixture fixture, ModelVertexFormat vertices,
+                          const std::filesystem::path& ocean_shader_directory) {
     state_->device.initialize(window, validation);
     const auto preference = present == PresentPreference::mailbox ? VK_PRESENT_MODE_MAILBOX_KHR :
         present == PresentPreference::fifo ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_IMMEDIATE_KHR;
     state_->renderer.initialize(state_->device, window, preference, mode, instances, workload, aa,
-                                capture, editor, authored, lighting, fixture, vertices);
+                                capture, editor, authored, lighting, fixture, vertices, ocean_shader_directory);
 }
 
 bool Renderer::wait_idle() const noexcept {

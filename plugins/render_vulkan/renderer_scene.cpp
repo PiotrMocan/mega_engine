@@ -28,7 +28,19 @@ bool VulkanRenderer::set_lod_fade(LodFadePattern pattern, float seconds) noexcep
 #if VCR_EDITOR_ENABLED
 bool VulkanRenderer::set_runtime_transform(SceneNodeId id, TransformRows transform) noexcept {
     if (!runtime_transforms_.contains(id)) {
-        return false;
+        const auto it = std::ranges::lower_bound(local_light_bindings_, id.index, {},
+            [](const LocalLightBinding& b) { return b.id.index; });
+        if (it == local_light_bindings_.end() || it->id != id) return false;
+        auto& light = local_lights_[it->slot];
+        const auto old_position = light.position_range;
+        const auto old_direction = light.direction_type;
+        if (!set_punctual_light_pose(light, {transform.x.w, transform.y.w, transform.z.w},
+                                    {-transform.x.z, -transform.y.z, -transform.z.z})) return false;
+        if (light.position_range != old_position || light.direction_type != old_direction) {
+            ++local_light_revision_;
+            if (!local_light_revision_) ++local_light_revision_;
+        }
+        return true;
     }
     const auto revision = runtime_transforms_.revision();
     const bool result = runtime_transforms_.set(id, transform);

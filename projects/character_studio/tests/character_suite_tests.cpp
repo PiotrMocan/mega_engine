@@ -1,5 +1,6 @@
 #include "character_ai_bridge.hpp"
 #include "character_package.hpp"
+#include "character_hair_motion.hpp"
 #include "motion_matching.hpp"
 #include "character_paint_projection.hpp"
 #include "character_strand_groom.hpp"
@@ -753,6 +754,7 @@ bool test_groom_root_masks_controls_and_region_stability() {
 
     auto pkg = vcr::make_default_character_package("groom_controls", "Groom Controls");
     pkg.wardrobe.groom = {0.4F, 1.2F, 0.8F, 0.7F, 0.0F, -0.5F};
+    pkg.wardrobe.groom.physics = true;
     pkg.wardrobe.groom.tip_color_srgb = in.settings.tip_color_srgb;
     pkg.wardrobe.groom.tip_dye_strength = 1.F;
     pkg.wardrobe.groom.tip_dye_start = 0.6F;
@@ -765,7 +767,7 @@ bool test_groom_root_masks_controls_and_region_stability() {
     const auto& g = loaded.wardrobe.groom;
     VCR_EXPECT(g.density == 0.4F && g.length == 1.2F && g.width == 0.8F &&
         g.clumping == 0.7F && g.flyaways == 0.0F && g.part == -0.5F &&
-        g.tip_color_srgb == in.settings.tip_color_srgb && g.tip_dye_strength == 1.F && g.tip_dye_start == 0.6F,
+        g.physics && g.tip_color_srgb == in.settings.tip_color_srgb && g.tip_dye_strength == 1.F && g.tip_dye_start == 0.6F,
         "All groom controls must survive save/load");
     loaded.wardrobe.groom = {std::numeric_limits<float>::quiet_NaN(), 100.0F, -1.0F,
         std::numeric_limits<float>::infinity(), -5.0F, 50.0F};
@@ -805,6 +807,7 @@ bool test_groom_root_masks_controls_and_region_stability() {
     in.body_skin = sphere_skin;
     in.landmark_chains = {};
     in.settings.density = 0.15F;
+    in.settings.physics = true;
     for (const auto style : {vcr::HairStyle::short_crop, vcr::HairStyle::bob,
                             vcr::HairStyle::ponytail, vcr::HairStyle::spiky, vcr::HairStyle::mohawk}) {
         in.hair_style = style;
@@ -822,11 +825,85 @@ bool test_groom_root_masks_controls_and_region_stability() {
                 VCR_EXPECT(!in_face_aperture, "Short styles must not sprout projected locks on the cheeks");
             }
             if (a.texcoord[1] < 0.97F && p.y > in.eye_l.y + 0.05F) {
-                VCR_EXPECT(glm::length((p - sphere_center) / sphere_radii) > 0.985F,
-                    "Emergent crown fibers must stay outside the actual scalp, not only an inscribed ellipsoid");
+                // The faceted test ellipsoid encloses a concentric 0.992-scale ellipsoid.
+                // Include both ribbon edges, their chords and the worst spring displacement.
+                for (std::size_t edge = i; edge <= i + 1; ++edge) {
+                    const auto& end = groom.vertices[edge].position;
+                    const auto& start = groom.vertices[edge - 2].position;
+                    const auto travel = [&](std::size_t vi) {
+                        float w = 0.F;
+                        const auto& sk = groom.skin_vertices[vi];
+                        for (std::size_t j = 0; j < 4; ++j)
+                            if (sk.joints[j] >= vcr::character_total_bone_count) w += sk.weights[j];
+                        return w * vcr::character_hair_max_travel;
+                    };
+                    for (const float t : {0.25F, 0.5F, 0.75F, 1.F}) {
+                        const auto q = glm::mix(glm::vec3(start[0], start[1], start[2]),
+                            glm::vec3(end[0], end[1], end[2]), t);
+                        const float inward = glm::mix(travel(edge - 2), travel(edge), t);
+                        VCR_EXPECT(glm::length((q - sphere_center) / sphere_radii) - inward / 0.10F > 0.990F,
+                            "The full moving ribbon must clear the crown between sample points");
+                    }
+                }
             }
         }
     }
+    return true;
+}
+
+bool test_optional_hair_motion() {
+    auto pkg = vcr::make_default_character_package("moving_hair", "Moving hair");
+    pkg.wardrobe.hair_style = vcr::HairStyle::ponytail;
+    pkg.wardrobe.groom.density = 0.15F;
+    VCR_EXPECT(vcr::build_character_skeleton(pkg).bones.size() == vcr::character_total_bone_count,
+        "Legacy packages keep their original rig");
+    pkg.wardrobe.groom.physics = true;
+    const auto mesh = vcr::build_character_mesh(pkg);
+    const auto& rig = mesh.skeleton;
+    VCR_EXPECT(rig.bones.size() == vcr::character_total_bone_count + 3, "Physics adds three spring anchors");
+    bool free_tip = false;
+    for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
+        const auto& sk = mesh.skin_vertices[i];
+        for (std::size_t j = 0; j < 4; ++j) {
+            if (sk.joints[j] < vcr::character_total_bone_count || sk.weights[j] <= 0.F) continue;
+            const auto& uv = mesh.vertices[i].texcoord;
+            VCR_EXPECT(uv[0] >= 1.F && uv[0] < 361.F && uv[1] < 0.97F,
+                "Only emerged scalp fibers can follow a spring");
+            free_tip |= sk.weights[j] > 0.3F;
+        }
+    }
+    VCR_EXPECT(free_tip, "Loose ponytail fibers must retain a visible range of travel");
+    vcr::CharacterHairMotion motion{};
+    vcr::SkeletonPose pose{};
+    vcr::set_bind_pose(rig, pose);
+    vcr::recompute_skeleton_pose_matrices(rig, pose);
+    motion.update(rig, pose, 1.F / 60.F);
+    pose.local[6].translation.x += 0.04F;
+    vcr::recompute_skeleton_pose_matrices(rig, pose);
+    motion.update(rig, pose, 1.F / 60.F);
+    const auto rest = rig.bones.back().local_bind_translation;
+    const auto lag = pose.local[pose.bone_count - 1].translation - rest;
+    VCR_EXPECT(lag.x < -0.001F && glm::length(lag) <= vcr::character_hair_max_travel + 1.e-5F,
+        "Hair must lag a moving head within its contact budget");
+    for (int i = 0; i < 120; ++i) motion.update(rig, pose, 1.F / 60.F);
+    VCR_EXPECT(glm::length(pose.local[pose.bone_count - 1].translation - rest) < 1.e-5F,
+        "Hair must settle when head movement stops");
+    const auto clips = vcr::generate_character_animation_clips(pkg, rig);
+    bool baked_motion = false;
+    for (const auto& clip : clips) {
+        const auto& track = clip.tracks.back();
+        VCR_EXPECT(track.bone_name == rig.bones.back().name && track.translations.size() > 2,
+            "Cooked clips must contain spring motion");
+        for (const auto& key : track.translations) {
+            const float travel = glm::length(key.value - rest);
+            VCR_EXPECT(std::isfinite(travel) && travel <= vcr::character_hair_max_travel + 1.e-5F,
+                "Every cooked sample must be finite and stay inside the travel bound");
+            baked_motion |= travel > 0.001F;
+        }
+        if (clip.looping) VCR_EXPECT(track.translations.front().value == track.translations.back().value,
+            "The baked spring must loop continuously");
+    }
+    VCR_EXPECT(baked_motion, "Cooked spring tracks must move");
     return true;
 }
 
@@ -2247,6 +2324,19 @@ bool test_production_wardrobe_geometry_materials_and_uv_isolation() {
             pkg.wardrobe.studio_underwear = c.underwear;
 
             const auto mesh = vcr::build_character_mesh(pkg);
+            if (gender == vcr::CharacterGender::female && c.top == vcr::TopGarmentStyle::trench_coat) {
+                // Probe both rear armholes and the upper sleeve in the template bind pose.
+                for (const float sign : {-1.0F, 1.0F}) {
+                    const auto back = vcr::raycast_character_mesh(
+                        mesh, {sign * 0.183F, 1.40F, -0.60F}, {0.0F, 0.0F, 1.0F});
+                    const auto side = vcr::raycast_character_mesh(
+                        mesh, {sign * 0.70F, 1.47F, -0.014F}, {-sign, 0.0F, 0.0F});
+                    VCR_EXPECT(back.hit && back.target == vcr::CharacterPaintTarget::outfit_primary &&
+                               side.hit && side.target == vcr::CharacterPaintTarget::outfit_primary &&
+                               back.position.z < 0.0F && sign * side.position.x > 0.10F,
+                               "Trench sleeves must cover both shoulders");
+                }
+            }
             if (!verify_wardrobe_mesh_integrity(
                     mesh, pkg.wardrobe, gender, g_label + "/" + c.name)) {
                 return false;
@@ -2701,6 +2791,7 @@ int main() {
     if (!test_skin_paint_across_uv_seams()) return 1;
     if (!test_animated_surface_picker()) return 1;
     if (!test_scalp_attachment_and_exposed_skin()) return 10;
+    if (!test_optional_hair_motion()) return 1;
     if (!test_groom_root_masks_controls_and_region_stability()) {
         return 10;
     }

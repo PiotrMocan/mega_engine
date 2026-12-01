@@ -7,6 +7,35 @@
 
 namespace vcr {
 
+// The canvas metrics and the GPU texture must always refer to the same atlas.
+// The host owns the project atlas across Play/Stop and gameplay session resets.
+[[nodiscard]] inline bool configure_project_overlay_font(
+    const std::filesystem::path& asset_root,
+    std::optional<GameUiFontAtlas>& storage,
+    GameplaySession& session,
+    Renderer& renderer,
+    std::string& error) {
+    if (!asset_root.empty()) {
+        const auto path = asset_root / "ui/game.vcrfont.json";
+        std::error_code ec;
+        const bool exists = std::filesystem::exists(path, ec);
+        if (ec) {
+            error = "Unable to inspect the project font: " + ec.message();
+            return false;
+        }
+        if (exists && !load_game_ui_font_atlas_file(path, storage.emplace(), &error)) {
+            return false;
+        }
+        if (!exists) storage.reset();
+    } else {
+        storage.reset();
+    }
+    const auto& font = storage ? *storage : default_game_ui_font_atlas();
+    session.overlay_canvas().set_font_atlas(&font);
+    renderer.set_game_ui_font_atlas(font);
+    return true;
+}
+
 [[nodiscard]] inline SkeletalAssetProvider make_renderer_skeletal_provider(
     Renderer* const renderer) noexcept {
 #if VCR_EDITOR_ENABLED

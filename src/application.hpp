@@ -86,6 +86,7 @@ private:
     std::filesystem::path loaded_module_project_root_{};
     std::filesystem::path loaded_module_asset_root_{};
     LoadedGameModule loaded_game_module_{};
+    std::optional<GameUiFontAtlas> project_overlay_font_{};
     GameplaySession gameplay_{};
     InputActionSystem input_actions_{};
     AudioEngine audio_engine_{};
@@ -110,6 +111,7 @@ private:
     bool mouse_left_down_ = false;
     bool mouse_left_pressed_ = false;
     bool pending_gameplay_restart_ = false;
+    bool project_keyboard_shortcuts_ = false;
     glm::vec2 mouse_pos_px_{-1.0F, -1.0F};
     SceneDocument initial_gameplay_scene_snapshot_{};
     std::vector<SceneHierarchyRow> ui_sky_rows_scratch_{};

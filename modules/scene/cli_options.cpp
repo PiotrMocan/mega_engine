@@ -284,6 +284,14 @@ CliParseResult parse_cli_options(int argc, const char* const* argv) {
             result.options.benchmark = true;
             continue;
         }
+        if (argument.name == "--no-audio") {
+            if (argument.has_inline_value) {
+                result.error = invalid_value(argument.name, argument.inline_value);
+                return result;
+            }
+            result.options.no_audio = true;
+            continue;
+        }
         if (argument.name == "--mcp-stdio") {
             if (argument.has_inline_value) {
                 result.error = invalid_value(argument.name, argument.inline_value);
@@ -903,6 +911,7 @@ CliParseResult parse_cli_options(int argc, const char* const* argv) {
             continue;
         }
         if (argument.name == "--aa") {
+            result.options.aa_method_override = true;
             if (!take_value(
                     argument, index, argc, argv, value, result.error)) {
                 return result;
@@ -990,6 +999,7 @@ CliParseResult parse_cli_options(int argc, const char* const* argv) {
             continue;
         }
         if (argument.name == "--smaa-mode") {
+            result.options.smaa_mode_override = true;
             if (!take_value(
                     argument, index, argc, argv, value, result.error)) {
                 return result;
@@ -1164,6 +1174,7 @@ std::string cli_usage(std::string_view executable_name) {
                   "  --locale CODE           Select initial localization code (e.g. en, ru)\n"
                   "  --benchmark             Run timed benchmark and write benchmark.json\n"
                   "  --mcp-stdio             Expose AI toolsets over MCP stdio\n"
+                  "  --no-audio              Run without opening a sound output device\n"
                   "  --width N               Initial drawable width (default: 1920)\n"
                   "  --height N              Initial drawable height (default: 1080)\n"
                   "  --instances N           Cube instance count (default: 1)\n"

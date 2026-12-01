@@ -87,6 +87,7 @@ private:
     std::filesystem::path loaded_module_project_root_{};
     std::filesystem::path loaded_module_asset_root_{};
     LoadedGameModule loaded_game_module_{};
+    std::optional<GameUiFontAtlas> project_overlay_font_{};
     GameplaySession gameplay_{};
     AnimatorRuntimeSystem edit_animator_preview_{};
     std::vector<SceneGpuInstance> scene_instances_{};

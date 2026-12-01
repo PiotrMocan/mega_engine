@@ -413,10 +413,18 @@ void CharacterController::update(
             config_.capsule_height,
             walkable_cos,
             layer_mask);
-        if (probe.grounded &&
-            probe.resolved_feet.y >= position_.y - max_snap_drop - 1.0e-3F &&
-            probe.resolved_feet.y <= pre_gravity_pos.y + 1.0e-2F) {
-            position_ = probe.resolved_feet;
+        // The probe moves along contact normals, including sideways across
+        // seams. Use the support plane's height at the actual capsule XZ.
+        float support_y = probe.resolved_feet.y;
+        if (probe.grounded) {
+            const auto offset = probe.resolved_feet - position_;
+            support_y += (probe.ground_normal.x * offset.x +
+                          probe.ground_normal.z * offset.z) / probe.ground_normal.y;
+        }
+        if (probe.grounded && !probe.hit_wall && !probe.hit_ceiling &&
+            support_y >= position_.y - max_snap_drop - 1.0e-3F &&
+            support_y <= pre_gravity_pos.y + 1.0e-2F) {
+            position_.y = support_y;
             vertical_velocity_ = 0.0F;
             landed = true;
         } else {

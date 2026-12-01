@@ -145,6 +145,9 @@ namespace {
             .project_name = inspection.manifest.name,
             .startup_scene_relative_path = inspection.manifest.startup_scene,
             .project_owned = true,
+            .project_keyboard_shortcuts = inspection.manifest.project_keyboard_shortcuts,
+            .ocean_shader = inspection.manifest.ocean_shader,
+            .temporal_anti_aliasing = inspection.manifest.temporal_anti_aliasing,
         };
     } catch (const std::exception&) {
         return std::nullopt;
@@ -175,6 +178,9 @@ namespace {
                         .startup_scene_relative_path =
                             inspection.manifest.startup_scene,
                         .project_owned = true,
+                        .project_keyboard_shortcuts = inspection.manifest.project_keyboard_shortcuts,
+                        .ocean_shader = inspection.manifest.ocean_shader,
+                        .temporal_anti_aliasing = inspection.manifest.temporal_anti_aliasing,
                     };
                 }
             }

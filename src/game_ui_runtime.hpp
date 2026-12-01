@@ -173,6 +173,13 @@ public:
     }
 
     void reset_session_state() noexcept;
+    void request_quit() noexcept {
+        quit_requested_ = true;
+        if (callbacks_.on_quit_requested) callbacks_.on_quit_requested(callbacks_.user_data);
+    }
+    void request_restart() noexcept {
+        if (callbacks_.on_restart_game) callbacks_.on_restart_game(callbacks_.user_data);
+    }
     void open_screen(GameUiScreen screen) noexcept;
     void open_settings_tab(GameUiSettingsTab tab) noexcept;
 

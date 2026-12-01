@@ -2366,11 +2366,11 @@ void build_top_garment(
     const bool short_sleeves = is_tunic;
 
     const TemplateWorkMesh sub_torso = build_subdivided_template_mesh(
-        inputs.tights_part,
+        is_trench ? inputs.body_part : inputs.tights_part,
         inputs.positions,
-        inputs.tights_normals,
+        is_trench ? inputs.body_normals : inputs.tights_normals,
         inputs.skin_weights,
-        [](const WardrobeTemplateCorner& c0, const WardrobeTemplateCorner& c1, const WardrobeTemplateCorner& c2) noexcept {
+        [&](const WardrobeTemplateCorner& c0, const WardrobeTemplateCorner& c1, const WardrobeTemplateCorner& c2) noexcept {
             const auto is_trunk = [](const WardrobeTemplateCorner& c) noexcept {
                 const auto reg = static_cast<WardrobeTemplateRegion>(c.region);
                 return reg == WardrobeTemplateRegion::neck ||
@@ -2380,14 +2380,15 @@ void build_top_garment(
             };
             const auto ok = [&](const WardrobeTemplateCorner& c) noexcept {
                 const auto reg = static_cast<WardrobeTemplateRegion>(c.region);
-                return is_trunk(c) || reg == WardrobeTemplateRegion::upper_arm;
+                return is_trunk(c) || reg == WardrobeTemplateRegion::upper_arm ||
+                    (is_trench && (reg == WardrobeTemplateRegion::forearm || reg == WardrobeTemplateRegion::hand));
             };
             const std::uint32_t trunk_cnt =
                 (is_trunk(c0) ? 1U : 0U) + (is_trunk(c1) ? 1U : 0U) + (is_trunk(c2) ? 1U : 0U);
-            return ok(c0) && ok(c1) && ok(c2) && trunk_cnt >= 1U;
+            return ok(c0) && ok(c1) && ok(c2) && (is_trench || trunk_cnt >= 1U);
         });
 
-    const TemplateWorkMesh sub_arms = build_subdivided_template_mesh(
+    const TemplateWorkMesh sub_arms = is_trench ? TemplateWorkMesh{} : build_subdivided_template_mesh(
         inputs.tights_part,
         inputs.positions,
         inputs.tights_normals,
@@ -2411,6 +2412,16 @@ void build_top_garment(
         std::abs(glm::mix(m.clav[0].x, m.shld[0].x, 0.96F)),
         std::abs(glm::mix(m.clav[1].x, m.shld[1].x, 0.96F)),
     }};
+    // Cut both sides of the trench armhole from the same surface and the same
+    // plane field. Independent anatomical subsets can have different boundary normals.
+    const auto trench_armhole = [&](const std::size_t side, const glm::vec3& p) noexcept {
+        const float below_arm = std::clamp((armpit_y - p.y) * 0.50F, 0.0F, 0.068F * h);
+        return (side == 0U ? p.x : -p.x) - arm_cut_x[side] - below_arm;
+    };
+    const auto shoulder_padding = [&](const glm::vec3& p) noexcept {
+        return 0.004F * h * smoothstep_f(p.y, m.chest_y - 0.04F * h, m.neck_y) *
+            smoothstep_f(std::abs(p.x), 0.08F * h, 0.17F * h);
+    };
     const float torso_hem_y = is_trench
         ? (m.pelvis_y - 0.055F * h)
         : (is_tunic
@@ -2460,7 +2471,10 @@ void build_top_garment(
                         ? std::exp(-(v.pos.x * v.pos.x) / (0.0024F * h * h))
                         : 0.0F;
                     const float neck_cut = (collar_base_y + 0.006F * h) - (v_drop_depth + 0.006F * h) * front_t;
-                    return neck_cut - v.pos.y;
+                    // Keep the neckline cut between the clavicles; the outer shoulder
+                    // can sit higher than the back of the collar on a sloped template.
+                    const float lateral = std::abs(v.pos.x) - 0.052F * h;
+                    return is_trench ? (std::max)(neck_cut - v.pos.y, lateral) : neck_cut - v.pos.y;
                 }
                 if (pi == 1U) {
                     float local_hem = torso_hem_y;
@@ -2471,6 +2485,7 @@ void build_top_garment(
                     }
                     return v.pos.y - local_hem;
                 }
+                if (is_trench && (pi == 2U || pi == 3U)) return -trench_armhole(pi - 2U, v.pos);
                 if (pi == 2U) {
                     const float allow_x = arm_cut_x[0] + 0.30F * h * smoothstep_f(armpit_y - v.pos.y, 0.015F * h, 0.055F * h);
                     return allow_x - v.pos.x;
@@ -2490,9 +2505,7 @@ void build_top_garment(
             [&](const SubdivVert& sv) noexcept {
                 float ease = base_ease;
                 if (is_jacket || is_trench) {
-                    const float sh_w = smoothstep_f(sv.pos.y, m.chest_y - 0.04F * h, m.neck_y) *
-                        smoothstep_f(std::abs(sv.pos.x), 0.08F * h, 0.17F * h);
-                    ease += sh_w * 0.004F * h;
+                    ease += shoulder_padding(sv.pos);
                 }
                 if ((is_tunic || is_trench) && w.has_belt) {
                     const float db = std::abs(sv.pos.y - m.waist_y);
@@ -2559,9 +2572,9 @@ void build_top_garment(
 
             for (const bool is_front : {true, false}) {
                 const TemplateWorkMesh sl_clip = clip_work_mesh(
-                    sub_arms, 3U,
+                    is_trench ? sub_torso : sub_arms, 3U,
                     [&](const std::size_t pi, const SubdivVert& v) noexcept -> float {
-                        if (pi == 0U) return side_sign * v.pos.x - arm_in_x;
+                        if (pi == 0U) return is_trench ? trench_armhole(s, v.pos) : side_sign * v.pos.x - arm_in_x;
                         if (pi == 1U) return glm::dot(cuff_o - v.pos, cuff_axis);
                         const glm::vec3 arm_cl = arm_centerline_pt(m, s, v.pos);
                         return is_front ? (v.pos.z - arm_cl.z) : (arm_cl.z - v.pos.z);
@@ -2570,7 +2583,7 @@ void build_top_garment(
                     wb, sl_clip, sl_chart, 0b0010U,
                     [&](const SubdivVert& sv) noexcept {
                         const float d_cuff = glm::dot(cuff_o - sv.pos, cuff_axis);
-                        float ease = base_ease * 0.85F;
+                        float ease = is_trench ? base_ease + shoulder_padding(sv.pos) : base_ease * 0.85F;
                         const float cuff_band = short_sleeves ? (0.022F * h) : (0.044F * h);
                         if (d_cuff >= 0.0F && d_cuff < cuff_band) {
                             ease += (is_trench ? 0.0050F : (is_tunic ? 0.0040F : 0.0030F));
@@ -2578,7 +2591,7 @@ void build_top_garment(
                         if (is_hoodie) {
                             ease += 0.0038F * std::sin(std::clamp(d_cuff / (0.45F * h), 0.0F, 1.0F) * glm::pi<float>());
                         }
-                        return body_idx.push_outside(sv.pos + sv.nrm * ease, 0.0055F);
+                        return body_idx.push_outside(sv.pos + sv.nrm * ease, is_trench ? 0.006F : 0.0055F);
                     },
                     [&](const SubdivVert&, const glm::vec3& p) noexcept {
                         return map_limb_panel_uv(

@@ -33,6 +33,7 @@ Headers: [`src/gameplay_session.hpp`](../src/gameplay_session.hpp), [`src/gamepl
   - `disable_default_player_cube`: opt out of automatic cube creation.
   - `use_animated_character` & `animated_character_config`: switch on `AnimatedCharacterController`.
   - `spawn_position`, `spawn_yaw_radians`, `initial_input_context`.
+- `GameplaySession::relocate_player(feet, facing_yaw)` moves the active unattached player during the input callback. It resets both movement controllers and the listener's velocity history. Angles are in radians. A non-finite spawn or a player attached to another node returns `false` and preserves the current pose. Set the camera direction through the project's usual camera hook.
 - `GameplaySession::set_default_camera_look_enabled(bool)` and `GameplayUpdateContext::suppress_default_camera_look`: allow project modules to suppress built-in `ThirdPersonCamera` mouse/stick orbit during cutscenes, custom cameras, or alternate control modes.
 - `GameplaySession::set_extension_callbacks(const GameplayExtensionCallbacks&)`:
   - Stateless C function pointers + `void* user_data` for `on_start`, `on_stop`, `on_input_ai`, `on_movement_physics`, `on_post_transforms`, `on_post_animation`, `on_camera_audio_overlay`, `on_save_project_state`, `on_load_project_state`, `on_query_debug_state`.
@@ -47,6 +48,8 @@ Header: [`src/runtime_transform_registry.hpp`](../src/runtime_transform_registry
 - Register runtime nodes (`register_node`, `register_node_pose`) and local sockets (`register_socket(owner, name, local_pose)`).
 - Attach rigid children (`attach_child`, `attach_child_to_socket`) for articulated props, attachments, or mounted characters with cycle detection.
 - Query world transforms (`world_matrix`, `world_pose`, `socket_world_matrix`, `socket_world_pose`) or call `sync_outputs(&collision_world, &renderer_sink)` once after transform updates.
+
+A scene node carrying a point or spot light can use the same runtime transform binding as a mesh. Register its scene node ID with the transform registry and update its world transform through the game module. On synchronization the Vulkan backend moves the light to the world translation. A spotlight also follows its local negative Z axis. Colour, luminous intensity, range and cone angles continue to come from the scene. A light on a moving vehicle and a lamp transferred between two rooms can both use this path.
 
 Common socket naming conventions:
 - Character limbs & IK contacts: `hand_l`, `hand_r`, `foot_l`, `foot_r`, plus arbitrary project-defined mount sockets.
@@ -112,6 +115,12 @@ Headers/CMake: [`src/game_module_api.hpp`](../src/game_module_api.hpp), [`src/ga
 
 ## 9. Runtime Game UI, Localization & World Markers (Stage 5)
 
+Place a project font at `assets/ui/game.vcrfont.json` with its referenced atlas PNG. The standalone host and editor Play mode use its metrics for layout and its texture for rendering. Projects without this asset use the built-in atlas.
+
+Standalone games that implement their own pause, save and display controls can set `"project_keyboard_shortcuts": true` in `project.vcrproject.json`. While that game module is active, the player delivers the mapped keys to the input action system and skips its global benchmark, fullscreen, Escape and quicksave handlers. Window close remains available. A custom menu can call `game_ui().request_quit()` or `request_restart()`.
+
+For a project-owned save slot, `GameplaySession::load_checked_game_state` accepts a validator for the project JSON. It reads the file once and validates the same snapshot that it restores. Returning false preserves live state, skips the restore callback and returns the validator's error. Pass the current renderer's transform sink when restoring a rendered session.
+
 Headers: [`src/game_overlay.hpp`](../src/game_overlay.hpp), [`src/localization.hpp`](../src/localization.hpp), [`src/game_ui_runtime.hpp`](../src/game_ui_runtime.hpp), [`src/scene_components.hpp`](../src/scene_components.hpp)
 
 - **Resolution Scaling & Anchors (`UiScaler`, `UiAnchorPreset`, `UiScaleMode`)**: Scales UI elements from a `1920x1080` reference across `720p–4K` and ultrawide viewports using `fit`, `match_height`, `match_width`, or `pixel_constant` modes with configurable `safe_area_fraction` and 10 anchor presets (`top_left`..`stretch_fill`).
@@ -169,4 +178,24 @@ Headers: [`src/navigation.hpp`](../src/navigation.hpp), [`src/npc_ai.hpp`](../sr
   - `ship_project` validates and packages referenced `.vcrnav.json` and `.vcrbt.json` assets alongside startup scene configurations.
   - MCP tools: `editor.scene.set_nav_obstacle`, `editor.scene.remove_nav_obstacle`, `editor.scene.set_off_mesh_link`, `editor.scene.remove_off_mesh_link`, `editor.scene.set_npc_ai`, `editor.scene.remove_npc_ai`, and `editor.navigation.control` (total 62 MCP tools, plus `"nav_obstacle"`, `"off_mesh_link"`, and `"npc_ai"` node telemetry and `"navigation"` status in `editor.get_state`).
 
+## Silent standalone playtests
 
+Launch the packaged Windows game with `--no-audio` to suppress sound for that process. The runtime skips audio initialization. The game can still advance cinematics, subtitles and objectives on its gameplay clock. For an MCP-driven run, pass `--mcp-stdio --no-audio` and check that `debug.get_state.audio_hardware_output` is false before sending input. Each concurrent process takes its own command-line setting.
+
+
+## Project ocean shaders
+
+A game can override the fragment stage for all of its ocean scene nodes. Set `"ocean_shader": "harbour"` in `project.vcrproject.json`. Use letters, digits, hyphens or underscores, up to 64 ASCII characters. Omitting the field selects the built-in ocean.
+
+Keep GLSL in the project's source tree. Compile the four fragment modules into `assets/shaders/harbour/`. The renderer resolves the family once at startup. Exit and restart the game after replacing a module. The game DLL and engine binaries can stay installed.
+
+| Runtime module | Compile definitions |
+| --- | --- |
+| ocean.frag.spv | none |
+| ocean_aa.frag.spv | VCR_SSS_TEMPORAL=1 |
+| ocean_sss.frag.spv | VCR_SSS_OUTPUT=1 |
+| ocean_aa_sss.frag.spv | VCR_SSS_TEMPORAL=1, VCR_SSS_OUTPUT=1 |
+
+Use the built-in `shaders/ocean.frag` as the interface reference. Preserve the fullscreen vertex input, descriptor bindings, std140 frame layout, reverse-Z depth and outputs for each permutation. The stock shader demonstrates water transparency, motion vectors and subsurface attachments. Compile with glslangValidator targeting Vulkan 1.3 and SPIR-V 1.5, then run spirv-val against Vulkan 1.3. Project Manager Ship checks all four declared files and copies the binaries to the same relative directory.
+
+Set `"temporal_anti_aliasing": true` to start a project in native-resolution SMAA T2x. An explicit command-line AA selection takes precedence.

@@ -248,6 +248,18 @@ void GameplayUpdateContext::set_camera_angles(
     has_camera_override = true;
 }
 
+bool GameplaySession::relocate_player(const glm::vec3 feet, const float facing_yaw) noexcept {
+    if (!active_ || !player_node_ || transform_registry_.is_attached(player_node_) ||
+        !std::isfinite(feet.x) || !std::isfinite(feet.y) || !std::isfinite(feet.z) ||
+        !std::isfinite(facing_yaw)) {
+        return false;
+    }
+    character_.reset(feet, facing_yaw);
+    animated_player_.teleport(character_.position(), facing_yaw);
+    has_prev_listener_position_ = false;
+    return true;
+}
+
 void GameplaySession::set_player_setup(const GameplayPlayerSetup& setup) {
     player_setup_ = setup;
 }
@@ -1798,12 +1810,26 @@ bool GameplaySession::load_game_state_headless(
     FlyCamera& output_camera,
     std::string& error,
     const RuntimeTransformSink& transform_sink) {
+    return load_checked_game_state(path, scene, output_camera, error, nullptr, transform_sink);
+}
+
+bool GameplaySession::load_checked_game_state(
+    const std::filesystem::path& path,
+    const SceneDocument& scene,
+    FlyCamera& output_camera,
+    std::string& error,
+    const ProjectSaveValidator validate,
+    const RuntimeTransformSink& transform_sink) {
     if (!active_) {
         error = "Gameplay session is not active.";
         return false;
     }
     GameStateSnapshot snap{};
     if (!load_game_state_file(path, snap, error)) {
+        return false;
+    }
+    if (validate != nullptr && !validate(snap.custom_project_json, error)) {
+        if (error.empty()) error = "The game module rejected this save.";
         return false;
     }
     character_.reset(snap.player_position, snap.player_facing_yaw);

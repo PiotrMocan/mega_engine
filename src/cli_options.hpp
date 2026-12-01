@@ -88,6 +88,16 @@ struct CliOptions {
     RunMode initial_mode = RunMode::scene;
     PresentPreference present = PresentPreference::automatic;
     AntiAliasingSettings anti_aliasing{};
+    bool aa_method_override = false;
+    bool smaa_mode_override = false;
+    [[nodiscard]] AntiAliasingSettings project_anti_aliasing(bool temporal) const noexcept {
+        auto settings = anti_aliasing;
+        if (temporal && !aa_method_override) {
+            settings.method = AntiAliasingMethod::smaa;
+            if (!smaa_mode_override) settings.smaa_mode = SmaaMode::t2x;
+        }
+        return settings;
+    }
     ToneMapper tone_mapper = ToneMapper::reinhard;
     bool tone_mapper_override = false;
     ExposureSettings exposure{};
@@ -111,6 +121,7 @@ struct CliOptions {
     float lod_fade_seconds = 0.25F;
     bool benchmark = false;
     bool mcp_stdio = false;
+    bool no_audio = false;
     bool validation = default_validation_enabled;
     bool show_help = false;
     bool frustum_culling = true;

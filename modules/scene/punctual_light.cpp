@@ -80,6 +80,16 @@ float punctual_spot_attenuation(const float cosine, const float inner_cone_degre
     return value * value;
 }
 
+bool set_punctual_light_pose(
+    GpuPunctualLight& light, glm::vec3 position, glm::vec3 forward) noexcept {
+    const float squared = glm::dot(forward, forward);
+    if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z) ||
+        !std::isfinite(squared) || squared <= 1.0e-12F) return false;
+    light.position_range = glm::vec4(position, light.position_range.w);
+    light.direction_type = glm::vec4(forward * glm::inversesqrt(squared), light.direction_type.w);
+    return true;
+}
+
 bool make_gpu_punctual_light(
     const PunctualLight& light, const PunctualLightType type,
     const glm::mat4& world_transform, GpuPunctualLight& output) noexcept {
@@ -87,12 +97,6 @@ bool make_gpu_punctual_light(
     for (glm::length_t column = 0; column < 4; ++column)
         for (glm::length_t row = 0; row < 4; ++row)
             if (!std::isfinite(world_transform[column][row])) return false;
-    const glm::vec3 position(world_transform[3]);
-    const glm::vec3 direction_unscaled = -glm::vec3(world_transform[2]);
-    const float direction_length_squared = glm::dot(direction_unscaled, direction_unscaled);
-    if (!std::isfinite(direction_length_squared) || direction_length_squared <= 1.0e-12F)
-        return false;
-    const glm::vec3 direction = direction_unscaled * glm::inversesqrt(direction_length_squared);
     float scale = 0.0F, offset = 0.0F;
     if (type == PunctualLightType::spot) {
         const float inner = std::cos(glm::radians(light.inner_cone_degrees));
@@ -100,12 +104,14 @@ bool make_gpu_punctual_light(
         scale = 1.0F / std::max(inner - outer, 0.001F);
         offset = -outer * scale;
     }
-    output = GpuPunctualLight{
-        .position_range = glm::vec4(position, light.range),
-        .direction_type = glm::vec4(direction, type == PunctualLightType::spot ? 1.0F : 0.0F),
+    GpuPunctualLight packed{
+        .position_range = glm::vec4(0, 0, 0, light.range),
+        .direction_type = glm::vec4(0, 0, 0, type == PunctualLightType::spot ? 1.0F : 0.0F),
         .color_intensity = glm::vec4(light.color, light.intensity_candela),
         .spot_scale_offset = glm::vec4(scale, offset, light.night_only ? 1.0F : 0.0F, 0.0F),
     };
+    if (!set_punctual_light_pose(packed, glm::vec3(world_transform[3]), -glm::vec3(world_transform[2]))) return false;
+    output = packed;
     return true;
 }
 

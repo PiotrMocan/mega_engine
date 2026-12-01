@@ -2,6 +2,7 @@
 
 #include "audio_engine.hpp"
 #include "character_ai_bridge.hpp"
+#include "character_hair_motion.hpp"
 #include "character_surface_picker.hpp"
 #include "editor_ui_kit.hpp"
 #include "fly_camera.hpp"
@@ -223,6 +224,7 @@ public:
     void set_preview_clip(std::string_view clip_name) {
         if (preview_matching_ || preview_clip_name_ != clip_name) {
             preview_matching_ = false;
+            hair_motion_ = {};
             preview_clip_name_ = std::string(clip_name);
             preview_time_ = 0.0F;
         }
@@ -235,7 +237,7 @@ public:
     }
     void set_preview_paused(bool paused) noexcept { preview_paused_ = paused; }
     [[nodiscard]] bool preview_paused() const noexcept { return preview_paused_; }
-    void set_preview_time(float seconds) noexcept { preview_time_ = seconds; }
+    void set_preview_time(float seconds) noexcept { preview_time_ = seconds; hair_motion_ = {}; }
     [[nodiscard]] float preview_time() const noexcept { return preview_time_; }
     [[nodiscard]] FacialPreviewParams& preview_facial() noexcept { return preview_facial_; }
     [[nodiscard]] const FacialPreviewParams& preview_facial() const noexcept {
@@ -465,6 +467,7 @@ private:
     CharacterPackage package_{};
     CharacterSurfacePicker preview_surface_;
     std::vector<AnimationClip> preview_clips_{};
+    CharacterHairMotion hair_motion_{};
     SkeletonPose preview_pose_{};
     SkeletonPose motion_scratch_{};
     MotionMatchingPlayer motion_player_{};

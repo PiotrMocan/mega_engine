@@ -88,6 +88,8 @@ static_assert(sizeof(GpuPunctualLight) == 64U);
     float cosine,
     float inner_cone_degrees,
     float outer_cone_degrees) noexcept;
+[[nodiscard]] bool set_punctual_light_pose(
+    GpuPunctualLight& light, glm::vec3 position, glm::vec3 forward) noexcept;
 [[nodiscard]] bool make_gpu_punctual_light(
     const PunctualLight& light,
     PunctualLightType type,

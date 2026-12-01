@@ -1023,9 +1023,12 @@ int main() {
     }
 
     {
-        const char* arguments[]{"vulkan_cube", "--mcp-stdio"};
+        const char* arguments[]{"vulkan_cube", "--mcp-stdio", "--no-audio"};
+        expect(!vcr::parse_cli_options(1, arguments).options.no_audio,
+               "normal launches keep hardware audio enabled");
         const auto parsed = vcr::parse_cli_options(
             static_cast<int>(std::size(arguments)), arguments);
+        expect(parsed.options.no_audio, "silent runtime flag");
         expect(
             static_cast<bool>(parsed) && parsed.options.mcp_stdio,
             "MCP stdio flag");

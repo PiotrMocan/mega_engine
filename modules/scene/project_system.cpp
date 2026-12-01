@@ -38,6 +38,11 @@ namespace {
 
 using Json = nlohmann::json;
 
+[[nodiscard]] bool valid_ocean_shader_name(std::string_view name) noexcept {
+    return !name.empty() && name.size() <= 64U &&
+        name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == std::string_view::npos;
+}
+
 [[nodiscard]] bool valid_utf8_text(const std::string_view text) noexcept {
     std::size_t index = 0U;
     while (index < text.size()) {
@@ -1128,6 +1133,10 @@ bool save_project_manifest(
         error = "Project template identifier is invalid.";
         return false;
     }
+    if (!manifest.ocean_shader.empty() && !valid_ocean_shader_name(manifest.ocean_shader)) {
+        error = "Invalid ocean_shader family name.";
+        return false;
+    }
     if (!valid_project_scene_relative_path(manifest.startup_scene)) {
         error = "Project startup_scene must be a safe relative .json path under assets/.";
         return false;
@@ -1168,6 +1177,9 @@ bool save_project_manifest(
     if (!manifest.game_module.empty()) {
         encoded["game_module"] = manifest.game_module;
     }
+    if (manifest.project_keyboard_shortcuts) encoded["project_keyboard_shortcuts"] = true;
+    if (!manifest.ocean_shader.empty()) encoded["ocean_shader"] = manifest.ocean_shader;
+    if (manifest.temporal_anti_aliasing) encoded["temporal_anti_aliasing"] = true;
     return atomic_write_text(manifest_file, encoded.dump(2) + "\n", error);
 }
 
@@ -1206,6 +1218,31 @@ bool load_project_manifest(
         return false;
     }
     ProjectManifest parsed{};
+    if (root.contains("ocean_shader")) {
+        if (!root["ocean_shader"].is_string()) {
+            error = "ocean_shader must name a project shader family.";
+            return false;
+        }
+        parsed.ocean_shader = root["ocean_shader"].get<std::string>();
+        if (!valid_ocean_shader_name(parsed.ocean_shader)) {
+            error = "Invalid ocean_shader family name.";
+            return false;
+        }
+    }
+    if (root.contains("temporal_anti_aliasing")) {
+        if (!root["temporal_anti_aliasing"].is_boolean()) {
+            error = "temporal_anti_aliasing must be a boolean.";
+            return false;
+        }
+        parsed.temporal_anti_aliasing = root["temporal_anti_aliasing"].get<bool>();
+    }
+    if (root.contains("project_keyboard_shortcuts")) {
+        if (!root["project_keyboard_shortcuts"].is_boolean()) {
+            error = "project_keyboard_shortcuts must be a boolean.";
+            return false;
+        }
+        parsed.project_keyboard_shortcuts = root["project_keyboard_shortcuts"].get<bool>();
+    }
     parsed.name = root["name"].get<std::string>();
     if (parsed.name.empty() ||
         parsed.name.size() > maximum_project_name_bytes ||

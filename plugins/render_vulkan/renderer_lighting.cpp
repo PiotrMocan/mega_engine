@@ -1060,6 +1060,7 @@ void VulkanRenderer::destroy_lighting() noexcept {
     gi_scene_revision_ = 0;
     gi_geometry_urgent_ = false;
     lighting_shadow_initialized_ = false;
+    local_light_bindings_.clear();
     local_lights_.clear();
     local_lights_upload_.clear();
     local_light_revision_ = 1U;

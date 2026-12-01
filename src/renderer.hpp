@@ -81,7 +81,8 @@ public:
     void initialize(SDL_Window* window, bool validation, PresentPreference present, RunMode mode,
                     std::uint32_t instances, std::uint32_t workload, AntiAliasingSettings aa,
                     bool capture, bool editor = false, bool authored = false, LightingSettings lighting = {},
-                    RenderFixture fixture = RenderFixture::none, ModelVertexFormat vertices = ModelVertexFormat::automatic);
+                    RenderFixture fixture = RenderFixture::none, ModelVertexFormat vertices = ModelVertexFormat::automatic,
+                    const std::filesystem::path& ocean_shader_directory = {});
     void shutdown() noexcept;
     [[nodiscard]] bool wait_idle() const noexcept;
     [[nodiscard]] RenderDeviceInfo device_info() const noexcept;

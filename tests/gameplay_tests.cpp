@@ -906,6 +906,22 @@ int main() {
             "BVH raycast excludes triggers by default and finds them when include_triggers=true");
 
         // 2. sample_supporting_height across multiple chunk_bvh branches:
+        for (const int frames_per_second : {60, 240, 960}) {
+            vcr::CharacterController walking;
+            walking.reset({21.0F, 0.80F, 0.17F}, 0.0F);
+            for (int frame = 0; frame < 30; ++frame) {
+                walking.update({}, {-1.0F, 0.0F, 0.0F}, 1.0F / 60.0F, world, 1U);
+            }
+            const glm::vec3 start = walking.position();
+            for (int frame = 0; frame < frames_per_second / 2; ++frame) {
+                walking.update({.forward = true}, {-1.0F, 0.0F, 0.0F},
+                               1.0F / static_cast<float>(frames_per_second), world, 1U);
+            }
+            const glm::vec3 end = walking.position();
+            expect(walking.grounded() && close_to(start.x - end.x, 1.75F, 0.08F) &&
+                       close_to(start.z, end.z, 0.035F),
+                   "downhill ground snapping preserves commanded travel across triangle seams");
+        }
         const auto sup_low = world.sample_supporting_height(18.8F, 0.5F, 5.0F, 20.0F, 1U);
         const auto sup_high = world.sample_supporting_height(21.2F, -0.5F, 5.0F, 20.0F, 1U);
         const auto sup_void = world.sample_supporting_height(200.0F, 200.0F, 5.0F, 20.0F, 1U);

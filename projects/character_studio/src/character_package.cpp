@@ -2,6 +2,7 @@
 #include "character_paint_projection.hpp"
 
 #include "character_strand_groom.hpp"
+#include "character_hair_motion.hpp"
 #include "character_wardrobe.hpp"
 #include "cooked_audio_asset.hpp"
 #include "cooked_texture_asset.hpp"
@@ -2224,7 +2225,7 @@ bool load_character_package_file(
              "occlude_covered_body", "studio_underwear", "primary_color",
              "secondary_color", "accent_color", "footwear_color",
              "hair_color", "hair_density", "hair_length", "hair_width", "hair_clumping",
-             "hair_flyaways", "hair_part", "hair_tip_color", "hair_tip_dye", "hair_tip_start", "top_thickness", "bottom_thickness", "wear_and_tear"});
+             "hair_physics", "hair_flyaways", "hair_part", "hair_tip_color", "hair_tip_dye", "hair_tip_start", "top_thickness", "bottom_thickness", "wear_and_tear"});
         if (const auto ts = parse_top_garment_style(w.value("top_style", "none"))) {
             pkg.wardrobe.top_style = *ts;
         }
@@ -2255,6 +2256,7 @@ bool load_character_package_file(
         if (w.contains("accent_color")) (void)read_vec3_json(w["accent_color"], pkg.wardrobe.accent_color);
         if (w.contains("footwear_color")) (void)read_vec3_json(w["footwear_color"], pkg.wardrobe.footwear_color);
         if (w.contains("hair_color")) (void)read_vec3_json(w["hair_color"], pkg.wardrobe.hair_color);
+        pkg.wardrobe.groom.physics = w.value("hair_physics", false);
         pkg.wardrobe.groom.density = w.value("hair_density", pkg.wardrobe.groom.density);
         pkg.wardrobe.groom.length = w.value("hair_length", pkg.wardrobe.groom.length);
         pkg.wardrobe.groom.width = w.value("hair_width", pkg.wardrobe.groom.width);
@@ -2450,6 +2452,7 @@ bool save_character_package_file(
         {"accent_color", vec3_to_json(p.wardrobe.accent_color)},
         {"footwear_color", vec3_to_json(p.wardrobe.footwear_color)},
         {"hair_color", vec3_to_json(p.wardrobe.hair_color)},
+        {"hair_physics", p.wardrobe.groom.physics},
         {"hair_density", p.wardrobe.groom.density},
         {"hair_length", p.wardrobe.groom.length},
         {"hair_width", p.wardrobe.groom.width},
@@ -2647,6 +2650,19 @@ CookedSkeletonAsset build_character_skeleton(const CharacterPackage& input_pkg) 
         }
         model_mats[i] = glm::translate(glm::mat4(1.0F), layout[i].model_pos);
         b.inverse_bind_matrix = glm::inverse(model_mats[i]);
+    }
+    if (uses_character_hair_motion(pkg.wardrobe)) {
+        const float scale = pkg.body.face.head_scale * pkg.body.height_meters / 1.78F;
+        constexpr std::array<glm::vec3, 3> anchors{{{0.077F, 0.025F, 0.F},
+            {-0.077F, 0.025F, 0.F}, {0.F, 0.008F, -0.104F}}};
+        for (std::size_t i = 0; i < anchors.size(); ++i) {
+            SkeletonBone bone{};
+            bone.name = character_hair_bones[i];
+            bone.parent_index = 6;
+            bone.local_bind_translation = anchors[i] * scale;
+            bone.inverse_bind_matrix = glm::inverse(glm::translate(model_mats[6], bone.local_bind_translation));
+            skel.bones.push_back(std::move(bone));
+        }
     }
     return skel;
 }
@@ -6322,6 +6338,7 @@ std::vector<AnimationClip> generate_character_animation_clips(
         clips.push_back(std::move(c));
     }
 
+    for (auto& clip : clips) bake_character_hair_motion(skeleton, clip);
     return clips;
 }
 
@@ -7311,8 +7328,10 @@ bool verify_cooked_character_outputs(
         error = "Model verification failed: " + model_res.error().message;
         return false;
     }
-    if (model_res.value().skeleton.bones.size() != character_total_bone_count) {
-        error = "Expected 50-bone skeleton, got " +
+    if (model_res.value().skeleton.bones.size() != report.bone_count ||
+        (report.bone_count != character_total_bone_count &&
+         report.bone_count != character_total_bone_count + character_hair_bones.size())) {
+        error = "Unexpected character skeleton size: " +
             std::to_string(model_res.value().skeleton.bones.size());
         return false;
     }

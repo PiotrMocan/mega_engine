@@ -245,6 +245,7 @@ struct CharacterGroomSettings {
     glm::vec3 tip_color_srgb{0.74F, 0.48F, 0.28F};
     float tip_dye_strength = 0.0F;
     float tip_dye_start = 0.5F; // Fraction of strand length before the gradient starts.
+    bool physics = false;
 };
 
 [[nodiscard]] CharacterGroomSettings sanitize_character_groom_settings(

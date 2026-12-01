@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <fstream>
 #include <iostream>
 #include <span>
@@ -712,6 +713,18 @@ void test_gameplay_session_hooks_and_lifecycle(const std::filesystem::path& root
             hook_state.loaded_mission_step == 42,
         "GameplaySession round-trips custom project JSON save state");
 
+    hook_state.loaded_mission_step = 7;
+    const glm::vec3 before_rejected_load{7.0F, 1.0F, 5.0F};
+    session.animated_player().teleport(before_rejected_load, 0.0F);
+    expect(!session.load_checked_game_state(save_path, scene, out_cam, error,
+        +[](std::string_view, std::string& reason) {
+            reason = "Unsupported chapter state";
+            return false;
+        }) && error == "Unsupported chapter state" &&
+        session.animated_player().world_position() == before_rejected_load && hook_state.loaded_mission_step == 7,
+        "A rejected project save preserves live player state and skips the project restore callback");
+    error.clear();
+
     std::string debug_state_json;
     session.query_project_debug_state(debug_state_json);
     expect(
@@ -734,6 +747,13 @@ void test_gameplay_session_hooks_and_lifecycle(const std::filesystem::path& root
     expect(
         session.start(scene, empty_view, startup_cam, out_cam, error),
         "GameplaySession supports repeated start after stop");
+    const glm::vec3 quay_spawn{12.0F, 3.0F, -7.0F};
+    expect(session.relocate_player(quay_spawn, 0.5F) &&
+        session.character().position() == quay_spawn &&
+        session.animated_player().world_position() == quay_spawn,
+        "A scene transition places both player controllers at the same spawn");
+    expect(!session.relocate_player({0.0F, std::numeric_limits<float>::infinity(), 0.0F}, 0.5F) &&
+        session.character().position() == quay_spawn, "An invalid spawn preserves the current player");
     const float yaw_before_suppressed_look = session.third_person_camera().yaw();
     vcr::GameplayExtensionCallbacks look_suppress_cb = session.extension_callbacks();
     look_suppress_cb.on_input_ai = +[](void*, vcr::GameplaySession&, vcr::GameplayUpdateContext& ctx) noexcept {

@@ -157,6 +157,8 @@ void apply_cli_preview_wardrobe_overrides(
             pkg.wardrobe.hair_style = *s;
         }
     }
+    if (args.has_flag("hair-physics") || args.has_flag("no-hair-physics"))
+        pkg.wardrobe.groom.physics = !args.has_flag("no-hair-physics");
     if (const auto v = args.find_option("hair-density")) {
         if (const auto value = parse_finite_float(*v)) {
             pkg.wardrobe.groom.density = *value;
@@ -570,7 +572,8 @@ bool CharacterStudioShell::parse_cli_args(
             out_args.focus_face = true;
             continue;
         }
-        if (arg == "--verify" || arg == "--dry-run" || arg == "--json" ||
+        if (arg == "--hair-physics" || arg == "--no-hair-physics" ||
+            arg == "--verify" || arg == "--dry-run" || arg == "--json" ||
             arg == "--no-voice" || arg == "--no-prefabs" || arg == "--no-loc" ||
             arg == "--cape" || arg == "--no-cape" ||
             arg == "--pauldrons" || arg == "--no-pauldrons" ||
@@ -877,6 +880,10 @@ int CharacterStudioShell::run(
                     preview_time_,
                     effective_facial,
                     preview_pose_);
+            }
+            if (bind_pose_override_) hair_motion_ = {};
+            else if (package_.wardrobe.groom.physics) {
+                hair_motion_.update(preview_mesh().skeleton, preview_pose_, preview_paused_ ? 0.F : dt_seconds);
             }
             renderer_.set_skinned_model_pose(
                 preview_node_id_,
@@ -1329,6 +1336,7 @@ void CharacterStudioShell::install_preview(BakedPreview&& preview) {
     submitted_scene_revision_ = 0U;
     preview_matches_document_ = true;
     preview_error_.clear();
+    hair_motion_ = {};
     preview_surface_ = std::move(preview.surface);
     displayed_surface_valid_ = false;
     preview_clips_ = std::move(preview.geometry.clips);
@@ -1351,6 +1359,7 @@ void CharacterStudioShell::install_preview(BakedPreview&& preview) {
 void CharacterStudioShell::draw_motion_matching_controls() {
     if (ImGui::Checkbox("Preview motion matching", &preview_matching_)) {
         motion_player_ = {};
+        hair_motion_ = {};
         if (preview_matching_) bind_pose_override_ = false;
     }
     if (!preview_matching_) return;
@@ -1841,7 +1850,7 @@ bool CharacterStudioShell::render_gui_frame(
     ImGui::SameLine();
     if (ImGui::SmallButton("Reset")) {
         motion_player_ = {};
-        preview_time_ = 0.0F;
+        set_preview_time(0.F);
     }
     ImGui::SameLine();
     ImGui::TextDisabled(
@@ -2044,7 +2053,7 @@ void CharacterStudioShell::draw_top_toolbar(
         focus_camera_face();
     }
     ImGui::SameLine();
-    ImGui::Checkbox("50-Bone Rig", &show_skeleton_overlay_);
+    ImGui::Checkbox("Skeleton", &show_skeleton_overlay_);
 
     ImGui::End();
 }

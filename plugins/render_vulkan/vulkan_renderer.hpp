@@ -69,7 +69,8 @@ public:
                     AntiAliasingSettings initial_anti_aliasing, bool enable_screenshot_capture,
                     bool enable_editor_output = false, bool enable_authored_scene = false,
                     LightingSettings lighting = {}, RenderFixture fixture = RenderFixture::none,
-                    ModelVertexFormat model_vertices = ModelVertexFormat::automatic);
+                    ModelVertexFormat model_vertices = ModelVertexFormat::automatic,
+                    const std::filesystem::path& ocean_shader_directory = {});
     [[nodiscard]] ModelVertexFormat model_vertex_format_actual() const noexcept {
         return model_vertex_format_actual_;
     }
@@ -925,6 +926,8 @@ private:
     DirtyVoxelBricks voxel_dirty_{};
     std::array<std::uint32_t, gi_brick_count> voxel_job_mask_{};
     std::vector<GiJob> voxel_jobs_{}, voxel_batch_{};
+    struct LocalLightBinding { SceneNodeId id; std::size_t slot; };
+    std::vector<LocalLightBinding> local_light_bindings_{};
     std::vector<GpuPunctualLight> local_lights_{};
     std::vector<GpuPunctualLight> local_lights_upload_{};
     std::uint64_t local_light_revision_ = 1U;
@@ -977,6 +980,7 @@ private:
 #endif
     DeviceObject<VkPipeline> aa_terrain_pipeline_{};
     DeviceObject<VkPipeline> aa_sky_pipeline_{};
+    std::filesystem::path ocean_shader_directory_{};
     DeviceObject<VkPipeline> ocean_pipeline_{}, aa_ocean_pipeline_{};
     // Spatial AA needs only HDR color; temporal AA additionally writes motion
     // and depth. Prewarm both paths so switching methods does not compile.

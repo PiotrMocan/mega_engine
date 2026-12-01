@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include "ocean_shader.hpp"
 #include <chrono>
 #include <cwctype>
 #include <exception>
@@ -1134,6 +1135,26 @@ bool ship_project(
         }
         std::size_t textures = 0U;
         if (!copy_game_content(inspection.assets_directory, staging_path / "assets", textures, error)) return false;
+        if (!manifest.ocean_shader.empty()) {
+            for (const auto variant : ocean_shader_files) {
+                const auto rel = std::filesystem::path("shaders") / manifest.ocean_shader / variant;
+                if (!regular_unlinked_file(inspection.assets_directory, rel, error)) return false;
+                const auto file = inspection.assets_directory / rel;
+                const auto bytes = std::filesystem::file_size(file);
+                if (bytes < 20 || bytes % 4 || bytes > 16U * 1024U * 1024U) {
+                    error = "Invalid ocean shader size: " + utf8(rel);
+                    return false;
+                }
+                std::vector<std::uint32_t> words(static_cast<std::size_t>(bytes / 4));
+                std::ifstream shader(file, std::ios::binary);
+                if (!shader.read(reinterpret_cast<char*>(words.data()), static_cast<std::streamsize>(bytes)) ||
+                    !has_fragment_main(words)) {
+                    error = "Invalid project ocean fragment shader: " + utf8(rel);
+                    return false;
+                }
+                copy_runtime_file(file, staging_path / "assets" / rel);
+            }
+        }
         SceneDocument startup;
         if (!load_scene_file(staging_path / "assets" / from_utf8(manifest.startup_scene), startup, error)) return false;
         const auto executable_name = bundled.executable_path.filename();

@@ -4,7 +4,7 @@ Unified Vulkan 1.3 character creation, wardrobe, surface painting, animation/voi
 
 ## Overview
 
-All character workflows live in a single native executable (`vulkan_character_studio.exe` on Windows) sharing one Vulkan 1.3 viewport for skin, eyes and strand hair, 50-bone skeletal rig preview, and non-destructive `.vcrchar.json` package state:
+All character workflows live in a single native executable (`vulkan_character_studio.exe` on Windows) sharing one Vulkan 1.3 viewport for skin, eyes and strand hair, 50-bone character rig with optional hair bones, and non-destructive `.vcrchar.json` package state:
 
 | Tab | Workspace (`--tab` / `--workspace`) | Capabilities |
 | :--- | :--- | :--- |
@@ -79,6 +79,7 @@ They are also available as CLI and GUI preview flags. Existing packages use the 
 
 | Inspector | Flag / JSON key | Range | Default |
 | :--- | :--- | :--- | ---: |
+| Hair Physics | `--hair-physics` / `--no-hair-physics` / `hair_physics` | Secondary motion of scalp hair | off |
 | Hair Density | `--hair-density` / `hair_density` | 0.15–1.5 of the style strand budget | 1.0 |
 | Hair Length | `--hair-length` / `hair_length` | 0.6–1.4 of style length (ponytail: hanging tail) | 1.0 |
 | Hair Width | `--hair-width` / `hair_width` | 0.5–1.5 of ribbon width | 1.0 |
@@ -89,23 +90,21 @@ They are also available as CLI and GUI preview flags. Existing packages use the 
 | Tip Dye Strength | `--hair-tip-dye` / `hair_tip_dye` | 0–1 pigment blend at scalp strand tips | 0 |
 | Tip Dye Start | `--hair-tip-start` / `hair_tip_start` | 0–0.95 fraction of strand length before the gradient begins | 0.5 |
 
+Select **Hair Physics** in **Anatomy & Groom** and play a clip to see the loose ends follow head movement. Save the package to keep the setting. Three head-attached springs drive the left, right and rear sections. The roots stay pinned. The cook samples the same spring response into the generated animation clips, including their loop boundaries.
+
 Slider changes rebuild the preview on release. Lower density reduces emitted scalp geometry;
 brows, lashes and beard retain their own budgets and deterministic random streams.
-Settings are finite-checked and clamped when loading/cooking; they do not add per-frame work.
+Numeric settings are finite-checked and clamped when loading and cooking.
 
 Scalp and beard roots attach to the subdivided skin after sculpting. Scalp density fades
 at the forehead, temples, ear arches and nape. Exposed scalp keeps the character's skin tone,
 including between sparse strands. Boundary triangles are sampled per follicle. Area-weighted root normals
 and four integration substeps per guide segment reduce polygon-shaped growth patches and large
-collision jumps. The emitted segment count is unchanged; the bob allocates more of its samples
-near the curved roots. A 72×51 contact field follows the upper skull and horizontal sections
-of the jaw and neck, with analytic fallbacks for open surfaces. It is an approximate
-cranial collision proxy, not full body strand simulation. Collision corrections no longer accumulate
-down a strand, and interpolation never crosses bob part groups or mohawk crest/side groups.
+collision jumps. Above density 1.0, short overlapping fibers fill the part and crown beneath the outer strands. The bob allocates more samples near its curved roots. A 72×51 contact field follows the upper skull and horizontal sections
+of the jaw and neck, with analytic fallbacks for open surfaces. The final ribbons are sampled along their length against the sculpted head triangles. Their width and the local clearance limit how far the springs can move them.
 
 This remains a procedural ribbon groom. Artist-authored guides and painted growth masks, dynamic
-hair LOD, motion/collision simulation and temporal/subpixel coverage need separate production work;
-the controls above do not constitute an AAA quality certification or a measured FPS improvement.
+hair LOD, strand-to-strand contact and temporal/subpixel coverage remain outside the groom simulation.
 
 ## MCP Automation Server (`--mcp-stdio`)
 

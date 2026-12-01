@@ -754,10 +754,13 @@ void EditorApplication::initialize(const CliOptions& options) {
         fatal(scene_error);
     const auto lighting = resolve_scene_lighting(options, scene_.lighting);
     renderer_.initialize(window_.get(), options.validation, options.present,
-                         RunMode::scene, 1U, options.gpu_workload_iterations, options.anti_aliasing,
+                         RunMode::scene, 1U, options.gpu_workload_iterations, options.project_anti_aliasing(asset_root->temporal_anti_aliasing),
                          options.mcp_stdio, true, true, lighting, RenderFixture::none,
-                         options.model_vertex_format);
-    renderer_.set_game_ui_font_atlas(default_game_ui_font_atlas());
+                         options.model_vertex_format, asset_root->ocean_shader_directory());
+    std::string font_error;
+    if (!configure_project_overlay_font(asset_root->path, project_overlay_font_, gameplay_, renderer_, font_error)) {
+        fatal(font_error);
+    }
     if (!renderer_.set_local_light_backend(options.local_light_backend)) {
         fatal("Invalid local-lighting backend");
     }

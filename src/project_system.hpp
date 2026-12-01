@@ -69,6 +69,9 @@ struct ProjectManifest {
     std::string icon_path{"icon.ico"};
     std::string game_module{};
     std::string created_utc{};
+    bool project_keyboard_shortcuts = false;
+    std::string ocean_shader{};
+    bool temporal_anti_aliasing = false;
 };
 
 enum class ProjectDiskState : std::uint8_t {
