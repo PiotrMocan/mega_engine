@@ -462,6 +462,8 @@ private:
     std::array<char, 96> new_char_name_buf_{"New Character"};
     std::array<char, 64> new_char_slug_buf_{"new_character"};
     int new_char_gender_ = 0;
+    int new_char_model_ = static_cast<int>(CharacterBaseModel::classic);
+    int new_char_tier_ = static_cast<int>(CharacterDetailTier::medium);
     int new_char_role_ = 0;
 
     CharacterPackage package_{};

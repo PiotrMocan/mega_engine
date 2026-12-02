@@ -41,6 +41,8 @@ struct CharacterGroomInputs {
     std::vector<std::array<std::uint32_t, 3U>> head_triangles{};
     // Welded jaw/cheek/chin triangle triples (already morphed) for beard roots.
     std::vector<std::array<std::uint32_t, 3U>> beard_triangles{};
+    CharacterDetailTier detail_tier = CharacterDetailTier::medium;
+    std::uint16_t hair_bone_start = character_total_bone_count;
 };
 
 // Probability of growth at a follicle on the outer head surface.

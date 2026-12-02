@@ -1068,7 +1068,12 @@ void apply_button_or_snap_stud(
         surf.normal_ts = safe_normalize(glm::vec3(n_xy.x, n_xy.y, surf.normal_ts.z), {0.0F, 0.0F, 1.0F});
     }
 
-    // Save clean unpainted reference before applying user paint strokes for CharacterPaintMode::erase.
+    if (pkg.body.detail_tier == CharacterDetailTier::low) {
+        surf.normal_ts = safe_normalize(glm::vec3(glm::vec2(surf.normal_ts) * .42F, surf.normal_ts.z),
+            {0.F, 0.F, 1.F});
+        surf.micro_ao = glm::mix(1.F, surf.micro_ao, .70F);
+    }
+    // Preserve the material for this tier when a paint stroke is erased.
     out_unpainted_base = surf;
 
     // Apply user/AI paint strokes targeting this slot
@@ -1610,7 +1615,9 @@ BakedPbrTextureSet bake_character_wardrobe_textures(
                 cell.ao = ao0 * b0 + ao1 * b1 + ao2 * b2;
                 cell.curv = cur0 * b0 + cur1 * b1 + cur2 * b2;
                 cell.seam_dist_m = seam_d;
-                cell.texel_size_m = texel_m;
+                // Match weave and leather grain to the material footprint of each base.
+                cell.texel_size_m = pkg.body.detail_tier == CharacterDetailTier::low ?
+                    std::max(texel_m, .007F) : texel_m;
                 cell.min_bary = min_w;
                 cell.zone = dom_z;
                 cell.seam_kind = seam_k;

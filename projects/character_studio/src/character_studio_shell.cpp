@@ -134,9 +134,11 @@ void copy_cstr(char* dst, const std::size_t dst_size, const std::string_view src
     return std::nullopt;
 }
 
-void apply_cli_preview_wardrobe_overrides(
+void apply_cli_preview_overrides(
     const CharacterStudioCliArgs& args,
     CharacterPackage& pkg) {
+    if (const auto v = args.find_option("base-model")) pkg.body.base_model = *parse_character_base_model(*v);
+    if (const auto v = args.find_option("detail-tier")) pkg.body.detail_tier = *parse_character_detail_tier(*v);
     if (const auto v = args.find_option("top")) {
         if (const auto s = parse_top_garment_style(ascii_lower(*v))) {
             pkg.wardrobe.top_style = *s;
@@ -429,6 +431,8 @@ void write_mcp_response(const Json& response) {
         {"display_name", pkg.identity.display_name},
         {"role", std::string(to_token(pkg.identity.role))},
         {"gender", std::string(to_token(pkg.body.gender))},
+        {"base_model", to_token(pkg.body.base_model)},
+        {"detail_tier", to_token(pkg.body.detail_tier)},
         {"archetype", std::string(to_token(pkg.body.archetype))},
         {"height_meters", pkg.body.height_meters},
         {"sculpt_strokes", pkg.sculpt_strokes.size()},
@@ -734,6 +738,14 @@ bool CharacterStudioShell::parse_cli_args(
         out_args.positional.emplace_back(arg);
     }
 
+    if (const auto v = out_args.find_option("base-model"); v && !parse_character_base_model(*v)) {
+        out_error = "Unknown base model: " + std::string(*v);
+        return false;
+    }
+    if (const auto v = out_args.find_option("detail-tier"); v && !parse_character_detail_tier(*v)) {
+        out_error = "Unknown detail tier: " + std::string(*v);
+        return false;
+    }
     if (out_args.character_path.empty() && !out_args.character_slug.empty()) {
         out_args.project_directory =
             resolve_default_project_directory(out_args.project_directory);
@@ -982,7 +994,7 @@ void CharacterStudioShell::initialize_gui(
     } else {
         set_status("Loaded " + character_path_.filename().string(), EditorTone::success);
     }
-    apply_cli_preview_wardrobe_overrides(args, package_);
+    apply_cli_preview_overrides(args, package_);
     package_dirty_ = false;
     last_cook_verified_ = false;
     refresh_project_characters();
@@ -1126,6 +1138,12 @@ void CharacterStudioShell::initialize_gui(
             set_preview_time(std::max(0.0F, *parsed));
             set_preview_paused(true);
         }
+    }
+    if (const auto jaw = args.find_option("jaw-open")) {
+        preview_facial_.jaw_open = std::clamp(parse_finite_float(*jaw).value_or(0.F), 0.F, 1.F);
+    }
+    if (const auto blink = args.find_option("eye-blink")) {
+        preview_facial_.eye_blink = std::clamp(parse_finite_float(*blink).value_or(0.F), 0.F, 1.F);
     }
     if (args.has_flag("motion-matching")) {
         preview_matching_ = true;
@@ -1701,7 +1719,6 @@ bool CharacterStudioShell::cook_to_project_with_options(
 
 bool CharacterStudioShell::cook_to_project(std::string& error) {
     CharacterCookOptions opts{};
-    opts.texture_resolution = character_default_texture_size;
     opts.bake_voice_lines = true;
     opts.generate_prefabs = true;
     opts.generate_localization = true;
@@ -2128,6 +2145,8 @@ void CharacterStudioShell::draw_modals(ICharacterStudioTool& tool) {
         ImGui::InputText("Slug", new_char_slug_buf_.data(), new_char_slug_buf_.size());
         static constexpr std::array<const char*, 2U> gender_items{"female", "male"};
         ImGui::Combo("Gender", &new_char_gender_, gender_items.data(), 2);
+        ImGui::Combo("Base model", &new_char_model_, character_base_labels.data(), static_cast<int>(character_base_labels.size()));
+        ImGui::Combo("Detail tier", &new_char_tier_, character_tier_labels.data(), static_cast<int>(character_tier_labels.size()));
         static constexpr std::array<CharacterRole, 5U> roles{
             CharacterRole::npc,
             CharacterRole::player,
@@ -2151,6 +2170,8 @@ void CharacterStudioShell::draw_modals(ICharacterStudioTool& tool) {
                 std::clamp(new_char_role_, 0, static_cast<int>(roles.size()) - 1))];
             CharacterPackage new_pkg = make_studio_character_template(
                 final_slug, new_char_name_buf_.data(), g, r);
+            new_pkg.body.base_model = static_cast<CharacterBaseModel>(new_char_model_);
+            new_pkg.body.detail_tier = static_cast<CharacterDetailTier>(new_char_tier_);
             const std::filesystem::path target_path =
                 default_character_package_path(project_directory_, final_slug);
             apply_new_character(std::move(new_pkg), target_path, tool);
@@ -2530,6 +2551,12 @@ void CharacterStudioShell::process_mcp_commands(
             const std::string name_str = call_args.value("name", std::string{"New Character"});
             const std::string gender_str = call_args.value("gender", std::string{"female"});
             const std::string role_str = call_args.value("role", std::string{"npc"});
+            const auto base = parse_character_base_model(call_args.value("base_model", "classic"));
+            const auto tier = parse_character_detail_tier(call_args.value("detail_tier", "medium"));
+            if (!base || !tier) {
+                send_err(-32602, "Unknown base_model or detail_tier");
+                continue;
+            }
             const CharacterGender g = parse_character_gender(gender_str)
                 .value_or(CharacterGender::female);
             const CharacterRole r = parse_character_role(role_str)
@@ -2538,6 +2565,8 @@ void CharacterStudioShell::process_mcp_commands(
             const std::string final_slug = clean_slug.empty() ? "hero" : clean_slug;
             CharacterPackage new_pkg = make_studio_character_template(
                 final_slug, name_str, g, r);
+            new_pkg.body.base_model = *base;
+            new_pkg.body.detail_tier = *tier;
             const std::filesystem::path target_path =
                 default_character_package_path(project_directory_, final_slug);
             apply_new_character(std::move(new_pkg), target_path, tool);
@@ -2569,7 +2598,7 @@ void CharacterStudioShell::process_mcp_commands(
         } else if (call_name == "cook_character") {
             CharacterCookOptions opts{};
             opts.texture_resolution = call_args.value(
-                "texture_resolution", character_default_texture_size);
+                "texture_resolution", 0U);
             const bool verify = call_args.value("verify", true);
             std::string err;
             if (cook_to_project_with_options(opts, verify, err)) {

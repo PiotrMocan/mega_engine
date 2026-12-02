@@ -55,7 +55,7 @@ CharacterPaintProjection::CharacterPaintProjection(const CharacterMeshBuildResul
     std::uint32_t resolution) : tile_size_(resolution > 1024U ? 32U : 16U), resolution_(resolution), columns_(0) {
     static_assert(maximum_character_paint_samples <= UINT16_MAX);
     if (strokes.empty() || strokes.size() > maximum_character_paint_samples ||
-        resolution == 0 || resolution > character_default_texture_size) return;
+        resolution == 0 || resolution > character_max_texture_size) return;
     columns_ = (resolution + tile_size_ - 1) / tile_size_;
     tiles_.resize(columns_ * columns_);
     const float scale = static_cast<float>(resolution);

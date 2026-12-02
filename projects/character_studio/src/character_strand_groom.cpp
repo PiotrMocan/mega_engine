@@ -1293,7 +1293,7 @@ void generate_scalp_groom(
         if (dynamic) {
             const auto end = points.back() - head_c;
             const auto zone = -end.z > std::abs(end.x) ? 2U : (end.x >= 0.F ? 0U : 1U);
-            const auto joint = static_cast<std::uint16_t>(character_total_bone_count + zone);
+            const auto joint = static_cast<std::uint16_t>(in.hair_bone_start + zone);
             for (std::size_t i = 0; i < points.size(); ++i) {
                 auto& binding = skins[i];
                 // Split only the head's influence. Neck and facial skinning continue
@@ -2260,7 +2260,8 @@ BakedPbrTextureSet bake_character_strand_groom_textures(
             const std::size_t gi0 = std::min<std::size_t>(static_cast<std::size_t>(gf), 4U);
             const float ao_vol = glm::mix(guide_ao[gi0], guide_ao[gi0 + 1U], gf - static_cast<float>(gi0));
             const float root_shadow = glm::mix((is_brow || is_beard) ? 0.86F : 0.56F, 1.0F, smoothstep_local(v, 0.0F, 0.28F));
-            const float ao_final = std::clamp(ao_vol * root_shadow, 0.22F, 1.0F);
+            const float ao_final = glm::mix(1.F, std::clamp(ao_vol * root_shadow, .22F, 1.F),
+                inputs.detail_tier == CharacterDetailTier::low ? .70F : 1.F);
 
             // Root-to-tip melanin gradient (slightly darker root, gentle warm sheen mid, delicate light tip)
             const float tip_lift = 1.0F + 0.14F * smoothstep_local(v, 0.45F, 1.0F);
@@ -2290,7 +2291,9 @@ BakedPbrTextureSet bake_character_strand_groom_textures(
                 }
             }
 
-            const float cuticle_rough = std::clamp(
+            const float cuticle_bias = inputs.detail_tier == CharacterDetailTier::low ? .08F :
+                inputs.detail_tier == CharacterDetailTier::high ? -.025F : 0.F;
+            const float cuticle_rough = std::clamp(cuticle_bias +
                 (is_lash ? 0.24F : (is_beard ? 0.40F : 0.30F)) + rough_var + 0.06F * (1.0F - std::sin(v * glm::pi<float>())),
                 0.18F, 0.65F);
 

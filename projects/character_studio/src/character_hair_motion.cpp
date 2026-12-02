@@ -7,12 +7,13 @@
 namespace vcr {
 
 void CharacterHairMotion::update(const CookedSkeletonAsset& skeleton, SkeletonPose& pose, float dt) noexcept {
-    if (pose.bone_count != character_total_bone_count + springs.size() ||
-        skeleton.bones.size() != pose.bone_count) return;
+    if (skeleton.bones.size() != pose.bone_count || pose.bone_count < springs.size() ||
+        skeleton.bones.back().name != character_hair_bones.back()) return;
+    const auto first = pose.bone_count - springs.size();
     const auto& head = pose.model_space[6];
     const auto rotation_inverse = glm::inverse(glm::mat3(head));
     for (std::size_t i = 0; i < springs.size(); ++i) {
-        const auto j = character_total_bone_count + i;
+        const auto j = first + i;
         const auto& bone = skeleton.bones[j];
         const glm::vec3 target = head * glm::vec4(bone.local_bind_translation, 1.F);
         auto& spring = springs[i];
@@ -44,13 +45,14 @@ void CharacterHairMotion::update(const CookedSkeletonAsset& skeleton, SkeletonPo
 }
 
 void bake_character_hair_motion(const CookedSkeletonAsset& skeleton, AnimationClip& clip) {
-    if (skeleton.bones.size() != character_total_bone_count + character_hair_bones.size() ||
-        clip.duration_seconds <= 0.F) return;
+    if (skeleton.bones.size() < character_hair_bones.size() ||
+        skeleton.bones.back().name != character_hair_bones.back() || clip.duration_seconds <= 0.F) return;
+    const auto first = skeleton.bones.size() - character_hair_bones.size();
     std::array<BoneAnimationTrack, character_hair_bones.size()> tracks{};
     const auto intervals = std::max(2, static_cast<int>(std::ceil(clip.duration_seconds * 60.F)));
     const float dt = clip.duration_seconds / static_cast<float>(intervals);
     for (std::size_t i = 0; i < tracks.size(); ++i) {
-        tracks[i].bone_index = static_cast<int>(character_total_bone_count + i);
+        tracks[i].bone_index = static_cast<int>(first + i);
         tracks[i].bone_name = character_hair_bones[i];
         tracks[i].translations.reserve(static_cast<std::size_t>(intervals) + 1);
     }
@@ -66,7 +68,7 @@ void bake_character_hair_motion(const CookedSkeletonAsset& skeleton, AnimationCl
         if (tick < 0) continue;
         for (std::size_t i = 0; i < tracks.size(); ++i) {
             const auto local = clip.looping && tick == intervals ? tracks[i].translations.front().value :
-                pose.local[character_total_bone_count + i].translation;
+                pose.local[first + i].translation;
             tracks[i].translations.push_back({time, local});
         }
     }

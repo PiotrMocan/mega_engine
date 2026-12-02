@@ -1,0 +1,12 @@
+{
+  "schema": "vcr.asset",
+  "version": 1,
+  "kind": "texture",
+  "name": "portrait_relief",
+  "source": "portrait_relief.png",
+  "usage": "unspecified",
+  "color_space": "linear",
+  "decode": "deferred",
+  "width": 1024,
+  "height": 2048
+}

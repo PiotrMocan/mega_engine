@@ -1,0 +1,12 @@
+{
+  "schema": "vcr.asset",
+  "version": 1,
+  "kind": "texture",
+  "name": "oral_color",
+  "source": "oral_color.png",
+  "usage": "unspecified",
+  "color_space": "linear",
+  "decode": "deferred",
+  "width": 512,
+  "height": 512
+}

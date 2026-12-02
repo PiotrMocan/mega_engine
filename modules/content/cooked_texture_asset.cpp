@@ -138,6 +138,8 @@ validate_asset_root(
             .path = asset_root,
         };
     }
+    // Published material filenames can exceed MAX_PATH even under a short asset root.
+    canonical_root = extended_windows_path(std::move(canonical_root));
     return std::nullopt;
 }
 

@@ -11,6 +11,7 @@
 #include "cooked_texture_asset.hpp"
 #include "game_ui_runtime.hpp"
 #include "localization.hpp"
+#include "native_asset_path.hpp"
 #include "prefab_io.hpp"
 #include "project_system.hpp"
 #include "scene_document.hpp"
@@ -66,7 +67,7 @@ struct ScopedTempDir final {
     ~ScopedTempDir() noexcept {
         if (!dir.empty()) {
             std::error_code ec;
-            std::filesystem::remove_all(dir, ec);
+            std::filesystem::remove_all(vcr::extended_windows_path(dir), ec);
         }
     }
     ScopedTempDir(const ScopedTempDir&) = delete;
@@ -91,6 +92,8 @@ bool test_non_destructive_handoff_and_foreign_fields() {
     vcr::CharacterPackage initial = vcr::make_default_character_package("warden_test", "Warden Test");
     initial.body.gender = vcr::CharacterGender::female;
     initial.body.height_meters = 1.91F;
+    initial.body.detail_tier = vcr::CharacterDetailTier::high;
+    initial.body.base_model = vcr::CharacterBaseModel::ellis;
     initial.sculpt_strokes.push_back(vcr::SculptStrokeRecord{
         .brush = vcr::SculptBrushKind::inflate,
         .local_center = {0.0F, 1.45F, 0.09F},
@@ -139,6 +142,8 @@ bool test_non_destructive_handoff_and_foreign_fields() {
     // Step 4: Char Gen reloads & verifies ZERO loss of any stage's data or foreign JSON keys
     vcr::CharacterPackage roundtrip{};
     VCR_EXPECT(vcr::load_character_package_file(pkg_path, roundtrip, err), err);
+    VCR_EXPECT(roundtrip.body.detail_tier == initial.body.detail_tier &&
+        roundtrip.body.base_model == initial.body.base_model, "Base model and tier must survive editor handoff");
     VCR_EXPECT(roundtrip.body.gender == vcr::CharacterGender::female,
                "Gender must survive outfit+act round-trip");
     VCR_EXPECT(roundtrip.body.height_meters > 1.90F, "Height from gen must survive outfit+act");
@@ -454,8 +459,11 @@ bool test_clips_facial_rig_and_bilingual_voice_synth() {
 
 bool test_offline_ai_and_full_cook_roundtrip() {
     ScopedTempDir tmp("vcr_char_cook_rt");
-    // The staged texture names exceed MAX_PATH in a nested production project.
-    const auto project_dir = tmp.dir / "worldbuilding-team/production/characters/gallery-iteration";
+    // Exercise both staging and ordinary runtime loads of published texture paths past MAX_PATH.
+    auto project_dir = tmp.dir / "worldbuilding-team/production/characters/gallery-iteration";
+    if (project_dir.native().size() < 190U) {
+        project_dir /= std::string(190U - project_dir.native().size(), 'p');
+    }
 
     vcr::CharacterPackage pkg = vcr::make_default_character_package("cyrus", "Cyrus");
 
@@ -511,8 +519,7 @@ bool test_offline_ai_and_full_cook_roundtrip() {
             continue;
         }
         const std::filesystem::path rel =
-            std::filesystem::relative(entry.path(), asset_root, tex_ec);
-        VCR_EXPECT(!tex_ec, "Texture relative path computation failed");
+            entry.path().lexically_relative(asset_root);
         const auto tex_res = vcr::load_cooked_texture_asset(asset_root, rel);
         VCR_EXPECT(static_cast<bool>(tex_res), tex_res.error().message);
         VCR_EXPECT(!tex_res.value().source_relative_path.empty(),
@@ -1302,6 +1309,104 @@ bool test_unified_character_studio_cli_discover_and_verify() {
     return true;
 }
 
+bool test_base_library_and_detail_tiers() {
+    using namespace vcr;
+    ScopedTempDir tmp("vcr_char_tier");
+    const auto legacy = tmp.dir / "legacy.vcrchar.json";
+    std::string error;
+    CharacterPackage pkg = make_default_character_package("legacy", "Legacy");
+    VCR_EXPECT(save_character_package_file(legacy, pkg, error), error);
+    Json json;
+    { std::ifstream input(legacy); input >> json; }
+    json.at("body").erase("base_model");
+    json.at("body").erase("detail_tier");
+    { std::ofstream output(legacy); output << json; }
+    VCR_EXPECT(load_character_package_file(legacy, pkg, error), error);
+    VCR_EXPECT(pkg.body.base_model == CharacterBaseModel::classic &&
+        pkg.body.detail_tier == CharacterDetailTier::medium, "Legacy recipes must default to Classic Medium");
+    pkg.wardrobe.hair_style = HairStyle::bald;
+    for (auto gender : {CharacterGender::male, CharacterGender::female}) {
+        pkg.body.gender = gender;
+        pkg.body.detail_tier = CharacterDetailTier::low;
+        std::vector<std::vector<glm::vec3>> faces;
+        for (const auto name : character_base_names) {
+            pkg.body.base_model = *parse_character_base_model(name);
+            const auto mesh = build_character_mesh(pkg);
+            std::vector<glm::vec3> face;
+            for (const auto& patch : mesh.head_skin_patches) {
+                const auto& pos = mesh.vertices[patch.mesh_corners[0]].position;
+                face.emplace_back(pos[0], pos[1], pos[2]);
+            }
+            VCR_EXPECT(!face.empty(), "Missing sculptable face");
+            for (const auto& other : faces) {
+                VCR_EXPECT(face.size() == other.size(), "Bases must share head control topology");
+                float peak = 0.F;
+                for (std::size_t i = 0; i < face.size(); ++i) peak = std::max(peak, glm::distance(face[i], other[i]));
+                VCR_EXPECT(peak > .006F, "Distinct bases must change the actual face geometry");
+            }
+            faces.push_back(std::move(face));
+        }
+        std::vector<BakedPbrTextureSet> skins;
+        std::size_t last_count = 0;
+        for (auto tier : {CharacterDetailTier::low, CharacterDetailTier::medium, CharacterDetailTier::high}) {
+            pkg.body.detail_tier = tier;
+            const auto mesh = build_character_mesh(pkg);
+            VCR_EXPECT(mesh.indices.size() > last_count, "Each detail tier must increase geometric resolution");
+            last_count = mesh.indices.size();
+            if (gender == CharacterGender::female) {
+                CharacterMeshBuildResult skin_only;
+                skin_only.submeshes.push_back(mesh.submeshes.front());
+                auto textures = bake_character_textures(pkg, skin_only, 128);
+                VCR_EXPECT(textures.size() == 1 && textures.front().slot_name == "skin", "Missing skin maps");
+                for (const auto& previous : skins) {
+                    const auto& current = textures.front();
+                    VCR_EXPECT(current.base_color_rgba != previous.base_color_rgba &&
+                        current.normal_rgba != previous.normal_rgba &&
+                        current.metallic_roughness_rgba != previous.metallic_roughness_rgba,
+                        "Each tier needs its own pigment, normal and surface response even at equal resolution");
+                }
+                skins.push_back(std::move(textures.front()));
+            }
+            if (tier != CharacterDetailTier::high) continue;
+            VCR_EXPECT(mesh.skeleton.bones.size() == character_high_bone_count, "Missing High facial rig");
+            std::array<float, 4> influence{};
+            for (const auto& v : mesh.skin_vertices) {
+                float sum = 0.F;
+                for (std::size_t k = 0; k < 4; ++k) {
+                    VCR_EXPECT(v.joints[k] < mesh.skeleton.bones.size() && v.weights[k] >= 0.F, "Invalid High influence");
+                    sum += v.weights[k];
+                    if (v.joints[k] >= character_total_bone_count) {
+                        influence[v.joints[k] - character_total_bone_count] += v.weights[k];
+                    }
+                }
+                VCR_EXPECT(std::abs(sum - 1.F) < .001F, "High weights must be normalized");
+            }
+            for (float value : influence) VCR_EXPECT(value > 1.F, "Every additional facial bone must deform the head");
+            const auto mouth = std::ranges::find(mesh.submeshes, "inner_mouth", &CharacterSubmeshBuild::name);
+            VCR_EXPECT(mouth != mesh.submeshes.end(), "High needs visible dentition for speech and expressions");
+            const auto eyes = std::ranges::find(mesh.submeshes, "eyes", &CharacterSubmeshBuild::name);
+            VCR_EXPECT(eyes != mesh.submeshes.end() && eyes->index_count > 3000,
+                "High needs independently fitted optical surfaces on both eyes");
+            bool upper = false, lower = false;
+            for (std::size_t i = mouth->first_index; i < mouth->first_index + mouth->index_count; ++i) {
+                const auto joint = mesh.skin_vertices[mesh.indices[i]].joints[0];
+                upper |= joint == 6;
+                lower |= joint == 38;
+            }
+            VCR_EXPECT(upper && lower, "Upper and lower dental arches must follow separate bones");
+            FacialPreviewParams face{};
+            face.eye_blink = face.smile = face.jaw_open = 1.F;
+            SkeletonPose pose{};
+            set_bind_pose(mesh.skeleton, pose);
+            apply_facial_preview_pose(mesh.skeleton, face, pose);
+            VCR_EXPECT(std::abs(pose.local[50].rotation.x) > .05F &&
+                pose.local[52].translation.y > mesh.skeleton.bones[52].local_bind_translation.y + .002F &&
+                std::abs(pose.local[38].rotation.x) > .17F, "Blink, smile and jaw controls must drive the portrait rig");
+        }
+    }
+    return true;
+}
+
 bool test_anatomical_rig_and_human_locomotion_biomechanics() {
     constexpr std::size_t bone_pelvis = 1U;
     constexpr std::size_t bone_spine_03 = 4U;
@@ -1567,6 +1672,31 @@ bool test_anatomical_rig_and_human_locomotion_biomechanics() {
         VCR_EXPECT(walk_idx.has_value(), label + ": Missing walk clip");
         const vcr::AnimationClip& walk_clip = clips[*walk_idx];
         VCR_EXPECT(walk_clip.duration_seconds > 0.1F, label + ": Invalid walk clip duration");
+
+        // Add the controller's forward travel to the in-place clip. The loaded
+        // ankle should remain planted between heel strike and the heel rise.
+        for (const auto name : {"walk", "run"}) {
+            const auto idx = find_clip_index(clips, name);
+            VCR_EXPECT(idx.has_value(), "Missing locomotion clip");
+            const auto& clip = clips[*idx];
+            const bool running = clip.name == "run";
+            const float speed = running ? pkg.acting.run_speed_mps : pkg.acting.walk_speed_mps;
+            for (const bool right : {false, true}) {
+                float low = std::numeric_limits<float>::max();
+                float high = std::numeric_limits<float>::lowest();
+                for (int k = 0; k <= 16; ++k) {
+                    const float phase = (right ? .5F : 0.F) + glm::mix(running ? .08F : .15F,
+                        running ? .19F : .34F, static_cast<float>(k) / 16.F);
+                    const float time = phase * clip.duration_seconds;
+                    vcr::sample_animation_clip(mesh.skeleton, clip, time, false, pose);
+                    vcr::compute_model_space_pose(mesh.skeleton, pose);
+                    const float forward = time * speed + pose.model_space[right ? bone_foot_r : bone_foot_l][3].z;
+                    low = std::min(low, forward);
+                    high = std::max(high, forward);
+                }
+                VCR_EXPECT(high - low < .012F, label + ": " + name + " foot slides during stance");
+            }
+        }
 
         constexpr std::uint32_t walk_samples = 36U;
         float max_swing_knee_l_deg = 0.0F;
@@ -2787,6 +2917,7 @@ bool test_production_wardrobe_geometry_materials_and_uv_isolation() {
 } // namespace
 
 int main() {
+    if (!test_base_library_and_detail_tiers()) return 11;
     if (!test_randomize_character_appearance()) return 1;
     if (!test_skin_paint_across_uv_seams()) return 1;
     if (!test_animated_surface_picker()) return 1;

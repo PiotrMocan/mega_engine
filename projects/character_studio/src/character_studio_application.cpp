@@ -73,16 +73,8 @@ void copy_to_buf(char* dst, const std::size_t dst_size, const std::string_view s
 }
 
 [[nodiscard]] std::uint32_t tex_resolution_from_index(const int idx) noexcept {
-    switch (idx) {
-    case 0:
-        return 256U;
-    case 1:
-        return 512U;
-    case 2:
-        return 1024U;
-    default:
-        return character_default_texture_size;
-    }
+    constexpr std::array sizes{0U, 256U, 512U, 1024U, 2048U, 4096U};
+    return sizes[static_cast<std::size_t>(std::clamp(idx, 0, 5))];
 }
 
 [[nodiscard]] std::uint64_t next_character_seed(const std::uint64_t current_seed) noexcept {
@@ -531,6 +523,19 @@ void CharacterStudioApplication::draw_anatomy_left(
             }
         }
         ImGui::EndCombo();
+    }
+
+    int model = static_cast<int>(pkg.body.base_model);
+    int tier = static_cast<int>(pkg.body.detail_tier);
+    if (ImGui::Combo("Base model", &model, character_base_labels.data(), static_cast<int>(character_base_labels.size()))) {
+        pkg.body.base_model = static_cast<CharacterBaseModel>(model);
+        actions.mark_dirty = true;
+        actions.rebuild_preview = true;
+    }
+    if (ImGui::Combo("Detail tier", &tier, character_tier_labels.data(), static_cast<int>(character_tier_labels.size()))) {
+        pkg.body.detail_tier = static_cast<CharacterDetailTier>(tier);
+        actions.mark_dirty = true;
+        actions.rebuild_preview = true;
     }
 
     static constexpr std::array<CharacterArchetype, 6U> archetypes{
@@ -1134,7 +1139,7 @@ void CharacterStudioApplication::draw_acting_left(
     acting_slider("Blink Interval", &pkg.acting.blink_interval_seconds, 0.8F, 10.0F);
 
     ImGui::Separator();
-    kit.section_header(EditorIcon::camera, "12-Bone Facial Rig & Visemes");
+    kit.section_header(EditorIcon::camera, "Facial Rig & Visemes");
     FacialPreviewParams& fp = shell.preview_facial();
     ImGui::SliderFloat("Smile", &fp.smile, 0.0F, 1.0F);
     ImGui::SliderFloat("Frown", &fp.frown, 0.0F, 1.0F);
@@ -1408,8 +1413,8 @@ void CharacterStudioApplication::draw_cook_left(
     ImGui::TextWrapped("%s", shell.character_path().generic_string().c_str());
 
     ImGui::Separator();
-    static constexpr std::array<const char*, 4U> res_labels{"256 px", "512 px", "1024 px", "2048 px skin"};
-    ImGui::Combo("Texture Resolution", &cook_tex_res_idx_, res_labels.data(), static_cast<int>(res_labels.size()));
+    static constexpr std::array<const char*, 6U> res_labels{"Detail tier default", "256 px", "512 px", "1024 px", "2048 px", "4096 px"};
+    ImGui::Combo("Skin atlas limit", &cook_tex_res_idx_, res_labels.data(), static_cast<int>(res_labels.size()));
     ImGui::Checkbox("Bake Formant Voice WAVs", &cook_bake_voice_);
     ImGui::Checkbox("Generate NPC & Player Prefabs", &cook_generate_prefabs_);
     ImGui::Checkbox("Generate EN / RU Localization", &cook_generate_localization_);
@@ -1648,6 +1653,14 @@ int CharacterStudioApplication::run_cli(const CharacterStudioCliArgs& args) {
         }
     }
 
+    if (const auto v = args.find_option("base-model")) {
+        pkg.body.base_model = *parse_character_base_model(*v);
+        mutated = true;
+    }
+    if (const auto v = args.find_option("detail-tier")) {
+        pkg.body.detail_tier = *parse_character_detail_tier(*v);
+        mutated = true;
+    }
     if (const auto v = args.find_option("gender")) {
         if (const auto g = parse_character_gender(*v)) {
             pkg.body.gender = *g;
@@ -2032,6 +2045,7 @@ void CharacterStudioApplication::print_cli_help() const {
         << "  --smoke-frames <N>        Run N GUI frames and exit cleanly\n"
         << "  --screenshot <png>        Capture viewport PNG and exit\n"
         << "  --camera-distance <m>     Preview orbit distance (0.35..128 m)\n"
+        << "  --jaw-open <0..1> --eye-blink <0..1>   Pose the face in the viewport\n"
         << "  --focus-face              Start camera framed closely on the face\n"
         << "  --mcp-stdio               Enable JSON-RPC 2.0 MCP server on stdin/stdout\n\n"
         << "Headless CLI Options (--cli / --dry-run):\n"
@@ -2043,6 +2057,8 @@ void CharacterStudioApplication::print_cli_help() const {
         << "  --act-prompt <text>       AI acting, voice & dialogue prompt\n"
         << "  --full-prompt <text>      AI full character generation (body + outfit + acting)\n"
         << "  --name / --role / --seed  Character identity fields\n"
+        << "  --base-model <id>         classic|arden|kai|ellis\n"
+        << "  --detail-tier <tier>      low|medium|high (default medium)\n"
         << "  --gender <female|male>    Anatomical base model\n"
         << "  --archetype <type>        human_balanced|human_athletic|human_heavy|human_slender|stylized_hero|veteran_wanderer\n"
         << "  --height / --musculature / --skin <#RRGGBB>\n"
@@ -2060,7 +2076,7 @@ void CharacterStudioApplication::print_cli_help() const {
         << "  --add-node <id:sp:en[:ru]> Append bilingual dialogue node\n"
         << "  --export-wav <path>       Synthesize first dialogue node to PCM WAV\n"
         << "  --cook                    Publish cooked assets into <project>/assets/\n"
-        << "  --tex-res <N>             Texture resolution: 256|512|1024|2048 (default 2048 skin, other slots up to 1024)\n"
+        << "  --tex-res <N>             Skin atlas limit in pixels (tier defaults: 1024|2048|4096)\n"
         << "  --no-voice / --no-prefabs / --no-loc\n"
         << "  --verify                  Cook & reload outputs via engine loaders to verify integrity\n"
         << "  --dry-run                 Validate package + build mesh without writing files\n"

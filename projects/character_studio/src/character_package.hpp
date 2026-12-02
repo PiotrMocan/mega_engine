@@ -187,6 +187,21 @@ enum class CharacterGender : std::uint8_t {
 [[nodiscard]] std::optional<CharacterGender> parse_character_gender(
     std::string_view token) noexcept;
 
+enum class CharacterDetailTier : std::uint8_t { low, medium, high };
+enum class CharacterBaseModel : std::uint8_t { classic, arden, kai, ellis };
+
+inline constexpr std::array character_tier_names{"low", "medium", "high"};
+inline constexpr std::array character_base_names{"classic", "arden", "kai", "ellis"};
+inline constexpr std::array character_tier_labels{"Low", "Medium", "High"};
+inline constexpr std::array character_base_labels{"Classic", "Arden", "Kai", "Ellis"};
+inline constexpr std::uint32_t character_high_bone_count = character_total_bone_count + 4U;
+inline constexpr std::uint32_t character_max_texture_size = 4096U;
+
+[[nodiscard]] std::string_view to_token(CharacterDetailTier tier) noexcept;
+[[nodiscard]] std::string_view to_token(CharacterBaseModel model) noexcept;
+[[nodiscard]] std::optional<CharacterDetailTier> parse_character_detail_tier(std::string_view token) noexcept;
+[[nodiscard]] std::optional<CharacterBaseModel> parse_character_base_model(std::string_view token) noexcept;
+
 struct CharacterBodyParams {
     CharacterGender gender = CharacterGender::male;
     CharacterArchetype archetype = CharacterArchetype::human_balanced;
@@ -206,6 +221,8 @@ struct CharacterBodyParams {
     float freckles = 0.08F;
     float age_wear = 0.12F;
     float lip_tint = 0.35F;
+    CharacterDetailTier detail_tier = CharacterDetailTier::medium;
+    CharacterBaseModel base_model = CharacterBaseModel::classic;
 };
 
 struct SculptStrokeRecord {
@@ -356,10 +373,12 @@ struct CharacterSubmeshBuild {
     PbrMaterial material{};
 };
 
-// Each rendered head/neck patch consists of four child triangles of a template face.
+// Correspondence between a template face and its rendered, sculptable skin.
 struct CharacterHeadSkinPatch {
     std::uint32_t template_first_index;
     std::uint32_t mesh_first_index;
+    std::uint32_t mesh_index_count;
+    std::array<std::uint32_t, 3> mesh_corners;
 };
 
 struct CharacterMeshBuildResult {
@@ -428,7 +447,7 @@ struct CharacterRaycastHit {
 };
 
 struct CharacterCookOptions {
-    std::uint32_t texture_resolution = character_default_texture_size;
+    std::uint32_t texture_resolution = 0U; // Zero uses the detail tier's native atlas size.
     bool bake_voice_lines = true;
     bool generate_prefabs = true;
     bool generate_localization = true;
@@ -494,7 +513,7 @@ void sanitize_character_package(CharacterPackage& package) noexcept;
 [[nodiscard]] std::vector<BakedPbrTextureSet> bake_character_textures(
     const CharacterPackage& package,
     const CharacterMeshBuildResult& mesh,
-    std::uint32_t texture_resolution = character_default_texture_size);
+    std::uint32_t texture_resolution = 0U);
 
 [[nodiscard]] std::vector<AnimationClip> generate_character_animation_clips(
     const CharacterPackage& package,

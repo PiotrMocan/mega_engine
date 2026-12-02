@@ -1,0 +1,12 @@
+{
+  "schema": "vcr.asset",
+  "version": 1,
+  "kind": "texture",
+  "name": "male_portrait",
+  "source": "male_portrait.png",
+  "usage": "unspecified",
+  "color_space": "linear",
+  "decode": "deferred",
+  "width": 1024,
+  "height": 1024
+}

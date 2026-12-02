@@ -1,0 +1,32 @@
+Character Studio human base library and portrait assets
+
+High facial form and relief
+Infinite, 3D Head Scan by Lee Perry-Smith, based on a work at Triplegangers.
+Creative Commons Attribution 3.0 Unported
+https://creativecommons.org/licenses/by/3.0/
+https://www.triplegangers.com/
+Source files and original notice distributed by three.js, revision
+4500a366ccfd5a59aa2ed296c386fa42bb4edb8c
+https://github.com/mrdoob/three.js/tree/4500a366ccfd5a59aa2ed296c386fa42bb4edb8c/examples/models/gltf/LeePerrySmith
+The Studio adapts the mesh, displacement and colour map into registered facial
+offsets, tangent relief, roughness and mature male pigmentation. High cooked
+model metadata contains attribution. Retain credit in redistributed derivatives.
+
+MakeHuman and MPFB graphical assets, CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+https://github.com/makehumancommunity/mpfb2
+human_female.vcrshapes and human_male.vcrshapes combine CC0 MakeHuman targets
+and facial skinning weights. See MAKEHUMAN_MPFB_CC0.txt for the base templates.
+
+MakeHuman Community, Skins 01 and 02, CC0
+https://static.makehumancommunity.org/assets/assetpacks/skins01.html
+https://static.makehumancommunity.org/assets/assetpacks/skins02.html
+Portrait pigmentation combines the Indian Female skin by CutOff3D, the young
+male freckled skin by Margaret Toigo, and the older Eurasian female and male
+skins by OnlyTheGhosts. The Studio crops, registers and normalizes their colours.
+
+MakeHuman system assets, teeth_base and tongue01, CC0
+https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html
+Data Collection AB, Joel Palmius and Jonas Hauquier. The Studio remaps the
+proxy cage, triangulates the surfaces and packs their diffuse textures for
+the articulated mouth. The Low complexion is procedurally authored in the Studio.

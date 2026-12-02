@@ -4,14 +4,14 @@ Unified Vulkan 1.3 character creation, wardrobe, surface painting, animation/voi
 
 ## Overview
 
-All character workflows live in a single native executable (`vulkan_character_studio.exe` on Windows) sharing one Vulkan 1.3 viewport for skin, eyes and strand hair, 50-bone character rig with optional hair bones, and non-destructive `.vcrchar.json` package state:
+All character workflows live in a single native executable (`vulkan_character_studio.exe` on Windows) sharing one Vulkan 1.3 viewport for skin, eyes and strand hair, tier-specific character rig with optional hair bones, and non-destructive `.vcrchar.json` package state:
 
 | Tab | Workspace (`--tab` / `--workspace`) | Capabilities |
 | :--- | :--- | :--- |
 | **1. Anatomy & Groom** | `gen` / `anatomy` / `1` | Full-character AI generator, body AI, gender (`female`/`male`), archetype, stature morphs, micro-sculpt brush (Add/Subtract/Smooth/Flatten) via triangle-exact raycast, skin & eye PBR controls, strand-groom hair & stubble parameters |
 | **2. Wardrobe & Paint** | `outfit` / `wardrobe` / `paint` / `2` | Wardrobe stylist AI, layered garments (top, bottom, footwear, studio underwear, cape, pauldrons, gloves, belt), fabric presets & 4-slot palette, 3D surface Vertex Paint brush (`Albedo`/`Roughness`/`Metallic`), interior-body occlusion culling toggle |
 | **3. Acting, Voice & Dialogue** | `act` / `acting` / `dialogue` / `3` | Acting AI, locomotion & temperament controls, procedural keyframe clip inspector (`idle`, `walk`, `run`, `greet`, `alert`), FACS facial expression preview (`neutral`, `friendly`, `suspicious`, `happy`, `angry`, `focused`), bilingual EN/RU formant voice synthesizer + real-time SDL audio playback & WAV export, branching dialogue node & choice editor |
-| **4. Cook & Verify** | `cook` / `export` / `verify` / `4` | Live package dependency & topology summary, texture resolution selector (`256`/`512`/`1024`/`2048`), selective output toggles (`--no-voice`, `--no-prefabs`, `--no-loc`), publish into `<project>/assets/` (model, materials, textures, animation clips, voice, dialogue, prefabs and localization), and loader round-trip verification (`VERIFIED`) |
+| **4. Cook & Verify** | `cook` / `export` / `verify` / `4` | Live package dependency & topology summary, tier-native texture resolution or an explicit size up to 4096, selective output toggles (`--no-voice`, `--no-prefabs`, `--no-loc`), publish into `<project>/assets/` (model, materials, textures, animation clips, voice, dialogue, prefabs and localization), and loader round-trip verification (`VERIFIED`) |
 
 ## Quick Launch
 
@@ -42,13 +42,25 @@ Clothing, hair, existing UV strokes and the explicit UV skin mode use `UV Radius
 
 During a drag, gold dots follow the edited surface while the studio bakes the mesh and textures in the background. Long gestures update the model as bakes finish. Releasing the button submits any remaining edits. Save and Cook use the current brush strokes even while the viewport is catching up. MCP reports this in `get_character_summary.preview_render.pending`, with bake failures in `preview_render.error`.
 
-The preview and default cook use 2048 × 2048 skin maps. Other materials stay at 1024 or below. The head uses UV-aligned complexion, lip and roughness detail with the recipe’s skin tone. The iris follows the eye color control. The studio light panels appear in reflections as the camera orbits. Cooked materials use the lighting in the destination scene.
+### Base model and detail tier
+
+**New** and **Anatomy & Groom** offer Classic, Arden, Kai and Ellis with male and female anatomy. Arden has a broader angular face, Kai an oval face with softer eyelid folds, and Ellis a mature face with asymmetric cheeks and under-eye folds. Body proportions, sculpt, wardrobe and appearance controls work on each base. Older recipes open as Classic Medium.
+
+| Detail tier | Geometry and deformation | Native skin atlas |
+| --- | --- | --- |
+| Low | Original control mesh, lighter scalp groom, 50-bone rig | 1024 |
+| Medium | Original Studio surface subdivision and groom, 50-bone rig | 2048 |
+| High | Additional curvature refinement on the face and hands, scan-derived face shape and relief, articulated dental arches and tongue, lower eyelids and cheeks, 54-bone rig | 4096 |
+
+These tiers are authoring choices stored in `body.detail_tier` and `body.base_model`. Preview and export share the same geometry and materials. Hair physics adds three bones on compatible hairstyles. The default cook uses the tier's native atlas size. An explicit resolution is capped at that tier's budget. Low uses a dedicated complexion atlas with broad skin color zones and a simplified iris. Medium uses the original complexion and iris maps. High adds registered scan relief, portrait pigmentation, a distinct iris response and an oral atlas. Low clothing bakes at up to 512, Medium at 1024 and High at 2048. Low scalp hair uses a shorter root-to-tip map and wider, softer highlights. The head uses UV-aligned complexion, lip and roughness detail with the recipe’s skin tone. The iris follows the eye color control. The studio light panels appear in reflections as the camera orbits. Cooked materials use the lighting in the destination scene.
 
 **Cook & Verify** loads the staged model, textures, audio, dialogue, localization and prefabs through the engine loaders before publishing them. A failed replacement restores the previous cooked outputs as a set. If the studio exits during publication, exporting the same character again first restores the previous set. Each character has its own writer lock. Its temporary files and recovery journal live beside the project's asset root. A multi-file update completes when the cook reports success. A failed preview cook keeps the previous model resident in the viewport.
 
 ## Motion matching
 
 In **Acting, Voice & Dialogue**, enable **Preview motion matching** and change **Forward speed** (m/s) or **Turn rate** (rad/s). The readout shows the selected clip and its current time. **Pause** holds the pose. Selecting a clip returns to manual playback. **Use in cooked prefabs** saves the choice in the character's acting settings and enables matching on the exported player and NPC.
+
+Walk and run cycles use the authored velocity and the character's leg length to place the feet. The pelvis transfers weight over the support leg while the trunk counter-rotates. Elbows and wrists follow the arm swing with a short delay. Idle breathing, glances and blink intervals are baked alongside the body clips.
 
 The Studio indexes idle, walk, run and both turn cycles. The authored walk and run speeds describe these in-place animations. Jump, landing, dialogue and other action clips remain available for explicit playback. To preview running from the command line, use `--tab act --motion-matching --motion-speed 4.9`. For a headless export, add `--motion-matching` to `--cli --cook --verify`.
 
@@ -69,8 +81,10 @@ Key options:
 - `--character <path|slug>` (alias `--input <path>`): Package file or slug under `<project>/characters/`
 - `--tab <gen|outfit|act|cook>` (alias `--workspace`) & `--stage <gen|outfit|act|all>`
 - `--prompt <text>`, `--full-prompt <text>`, `--body-prompt <text>`, `--outfit-prompt <text>`, `--act-prompt <text>`, `--offline` (deterministic offline fallback instead of local Ollama)
-- Morph / identity / wardrobe / acting flags: `--name`, `--role`, `--seed`, `--gender`, `--archetype`, `--height`, `--musculature`, `--skin`, `--top`, `--bottom`, `--footwear`, `--hair`, `--material`, `--secondary-material`, `--primary-color`, `--secondary-color`, `--accent-color`, `--footwear-color`, `--hair-color`, `--[no-]cape`, `--[no-]belt`, `--[no-]gloves`, `--[no-]pauldrons`, `--[no-]beard`, `--[no-]studio-underwear`, `--[no-]occlude-body`, `--temperament`, `--pitch`, `--rate`, `--walk-speed`, `--run-speed`, `--add-node <id:sp:en[:ru]>`
-- Output & verification: `--export-wav <path>`, `--cook`, `--tex-res <256|512|1024|2048>`, `--no-voice`, `--no-prefabs`, `--no-loc`, `--verify`, `--dry-run`, `--json`
+- Morph / identity / wardrobe / acting flags: `--name`, `--role`, `--seed`, `--gender`, `--archetype`, `--base-model <classic|arden|kai|ellis>`, `--detail-tier <low|medium|high>`, `--height`, `--musculature`, `--skin`, `--top`, `--bottom`, `--footwear`, `--hair`, `--material`, `--secondary-material`, `--primary-color`, `--secondary-color`, `--accent-color`, `--footwear-color`, `--hair-color`, `--[no-]cape`, `--[no-]belt`, `--[no-]gloves`, `--[no-]pauldrons`, `--[no-]beard`, `--[no-]studio-underwear`, `--[no-]occlude-body`, `--temperament`, `--pitch`, `--rate`, `--walk-speed`, `--run-speed`, `--add-node <id:sp:en[:ru]>`
+- Output & verification: `--export-wav <path>`, `--cook`, `--tex-res <256|512|1024|2048|4096>`, `--no-voice`, `--no-prefabs`, `--no-loc`, `--verify`, `--dry-run`, `--json`
+
+For reproducible face previews use `--focus-face --clip idle --anim-time 0` and set `--jaw-open` or `--eye-blink` from zero to one. MCP `new_character` accepts `base_model` and `detail_tier`. Both values are returned by `get_character_summary`.
 
 ### Groom controls
 

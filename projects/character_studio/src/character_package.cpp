@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <limits>
@@ -481,6 +482,11 @@ enum TemplatePartId : std::size_t {
     part_scalp = 4U,
 };
 
+struct PortraitFitVertex {
+    std::uint16_t vertex{};
+    std::array<glm::vec3, character_base_names.size()> offsets{};
+};
+
 struct HumanBaseTemplate {
     CharacterGender gender = CharacterGender::male;
     std::uint32_t vertex_count = 0U;
@@ -489,6 +495,9 @@ struct HumanBaseTemplate {
     std::vector<CookedSkinVertex> skin_weights{};
     std::array<TemplateBoneLocator, character_total_bone_count> bone_locators{};
     std::array<std::vector<TemplateMorphDelta>, template_morph_count> morph_channels{};
+    std::array<std::vector<glm::vec3>, character_base_names.size() - 1> base_shapes{};
+    std::vector<CookedSkinVertex> portrait_skin{};
+    std::vector<PortraitFitVertex> portrait_fit{};
     std::array<TemplatePart, template_part_count> parts{};
     std::vector<std::uint8_t> skin_mask_rgba{};
     std::vector<std::uint8_t> skin_detail_rgba{};
@@ -734,19 +743,187 @@ private:
     return true;
 }
 
+[[nodiscard]] std::vector<std::uint8_t> read_template_extension(const std::filesystem::path& path) {
+    std::ifstream stream(path, std::ios::binary | std::ios::ate);
+    const auto length = stream.tellg();
+    if (length < 20 || length > 4 * 1024 * 1024) return {};
+    stream.seekg(0);
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(length));
+    if (!stream.read(reinterpret_cast<char*>(bytes.data()), length)) return {};
+    return bytes;
+}
+
+glm::vec3 read_shape_offset(BinarySpanReader& rd) noexcept {
+    glm::vec3 offset{};
+    for (int axis = 0; axis < 3; ++axis) {
+        offset[axis] = static_cast<float>(std::bit_cast<std::int16_t>(rd.read_u16())) * 0.00001F;
+    }
+    return offset;
+}
+
+bool load_portrait_fit(const std::filesystem::path& path, HumanBaseTemplate& tpl) {
+    const auto bytes = read_template_extension(path);
+    BinarySpanReader rd(bytes);
+    std::span<const std::uint8_t> magic;
+    if (!rd.read_exact(8, magic) || std::memcmp(magic.data(), "VCRFIT01", 8) != 0 ||
+        rd.read_u32() != static_cast<std::uint32_t>(tpl.gender) || rd.read_u32() != tpl.vertex_count) return false;
+    const auto count = rd.read_u32();
+    constexpr auto row_size = 2U * (1U + 3U * character_base_names.size());
+    if (count == 0 || count > tpl.vertex_count || rd.remaining() != count * row_size) return false;
+    std::vector<PortraitFitVertex> fit(count);
+    for (std::size_t i = 0; i < fit.size(); ++i) {
+        auto& row = fit[i];
+        row.vertex = rd.read_u16();
+        if (row.vertex >= tpl.vertex_count || (i > 0 && row.vertex <= fit[i - 1].vertex)) return false;
+        for (auto& offset : row.offsets) offset = read_shape_offset(rd);
+    }
+    tpl.portrait_fit = std::move(fit);
+    return true;
+}
+
+// The library shares the classic welded IDs, including joint locators, eyes and clothes.
+bool load_base_shapes(const std::filesystem::path& path, HumanBaseTemplate& tpl) {
+    const auto bytes = read_template_extension(path);
+    BinarySpanReader rd(bytes);
+    std::span<const std::uint8_t> magic;
+    if (!rd.read_exact(8, magic) || std::memcmp(magic.data(), "VCRSHP01", 8) != 0 ||
+        rd.read_u32() != static_cast<std::uint32_t>(tpl.gender) ||
+        rd.read_u32() != tpl.vertex_count || rd.read_u32() != tpl.base_shapes.size()) return false;
+    decltype(tpl.base_shapes) shapes{};
+    for (auto& shape : shapes) {
+        shape.resize(tpl.vertex_count);
+        for (auto& delta : shape) delta = read_shape_offset(rd);
+    }
+    auto portrait_skin = tpl.skin_weights;
+    for (std::uint16_t group = 0; group < 4; ++group) {
+        const auto count = rd.read_u32();
+        if (!rd.ok() || count > tpl.vertex_count) return false;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const auto vertex = rd.read_u16();
+            const float amount = static_cast<float>(rd.read_u8()) / 255.0F;
+            if (vertex >= tpl.vertex_count) return false;
+            auto& skin = portrait_skin[vertex];
+            // Remap this muscle's share of the old merged influence, borrowing
+            // the remainder from Head. Preserve jaw and upper-lip attachments.
+            const std::uint16_t donor = (group < 2 ? 45U : 41U) + group % 2;
+            const auto joint = static_cast<std::uint16_t>(character_total_bone_count + group);
+            float remaining = amount;
+            float weight = 0.0F;
+            for (const std::uint16_t source : {donor, std::uint16_t{6}}) {
+                for (std::size_t k = 0; k < 4; ++k) {
+                    if (skin.joints[k] != source) continue;
+                    const float take = std::min(remaining, skin.weights[k]);
+                    skin.weights[k] -= take;
+                    weight += take;
+                    remaining -= take;
+                }
+            }
+            const auto smallest = std::min_element(skin.weights.begin(), skin.weights.end());
+            if (weight > *smallest) {
+                skin.joints[static_cast<std::size_t>(smallest - skin.weights.begin())] = joint;
+                *smallest = weight;
+            }
+            sanitize_skin_vertex(skin, character_high_bone_count);
+        }
+    }
+    if (!rd.ok() || rd.remaining() != 0) return false;
+    tpl.base_shapes = std::move(shapes);
+    tpl.portrait_skin = std::move(portrait_skin);
+    return true;
+}
+
 [[nodiscard]] std::vector<std::uint8_t> load_portrait_map(
-    const std::filesystem::path& directory, const char* filename, const std::uint32_t size) {
+    const std::filesystem::path& directory, const char* filename, const std::uint32_t width,
+    std::uint32_t height = 0U) {
+    if (height == 0) height = width;
     CookedTextureLoadOptions limits{};
     limits.maximum_source_file_bytes = 8U * 1024U * 1024U;
-    limits.maximum_dimension = size;
-    limits.maximum_pixels = static_cast<std::uint64_t>(size) * size;
+    limits.maximum_dimension = std::max(width, height);
+    limits.maximum_pixels = static_cast<std::uint64_t>(width) * height;
     auto result = load_cooked_texture_asset(directory, filename, limits);
     if (!result || result->pixel_format != CookedTexturePixelFormat::rgba8_unorm ||
-        result->width != size || result->height != size ||
+        result->width != width || result->height != height ||
         result->pixels.size() != limits.maximum_pixels * 4U) {
         return {};
     }
     return std::move(result->pixels);
+}
+
+struct OralVertex {
+    std::array<std::uint16_t, 3> cage{};
+    glm::vec3 weights{}, offset{};
+    glm::vec2 uv{};
+};
+
+struct OralMesh {
+    std::vector<OralVertex> vertices;
+    std::vector<std::uint16_t> indices;
+    std::uint16_t largest_anchor{};
+};
+
+OralMesh load_oral_mesh(const std::filesystem::path& path) {
+    const auto bytes = read_template_extension(path);
+    BinarySpanReader rd(bytes);
+    std::span<const std::uint8_t> magic;
+    if (!rd.read_exact(8, magic) || std::memcmp(magic.data(), "VCRORAL1", 8) != 0) return {};
+    const auto nv = rd.read_u32();
+    const auto ni = rd.read_u32();
+    if (nv == 0 || nv > 65535 || ni == 0 || ni > 300000 || ni % 3 != 0 ||
+        rd.remaining() != 38U * nv + 2U * ni) return {};
+    OralMesh mesh;
+    mesh.vertices.resize(nv);
+    mesh.indices.resize(ni);
+    for (auto& v : mesh.vertices) {
+        for (auto& anchor : v.cage) {
+            anchor = rd.read_u16();
+            mesh.largest_anchor = std::max(mesh.largest_anchor, anchor);
+        }
+        for (int axis = 0; axis < 3; ++axis) v.weights[axis] = rd.read_f32();
+        for (int axis = 0; axis < 3; ++axis) v.offset[axis] = rd.read_f32();
+        v.uv = {rd.read_f32(), rd.read_f32()};
+        for (int axis = 0; axis < 3; ++axis) {
+            if (!std::isfinite(v.weights[axis]) || !std::isfinite(v.offset[axis])) return {};
+        }
+        if (!std::isfinite(v.uv.x) || !std::isfinite(v.uv.y)) return {};
+    }
+    for (auto& index : mesh.indices) {
+        index = rd.read_u16();
+        if (index >= nv) return {};
+    }
+    return mesh;
+}
+
+const std::vector<std::uint8_t>& low_complexion() {
+    static const auto complexion = [] {
+        if (const auto path = resolve_human_template_path(CharacterGender::male)) {
+            return load_portrait_map(path->parent_path(), "low_complexion.vcrtexture.json", 512, 256);
+        }
+        return std::vector<std::uint8_t>{};
+    }();
+    return complexion;
+}
+
+struct PortraitMaterials {
+    OralMesh mouth;
+    std::vector<std::uint8_t> oral_color;
+    std::vector<std::uint8_t> relief;
+    std::array<std::vector<std::uint8_t>, 2> pigment;
+};
+
+const PortraitMaterials& portrait_materials() {
+    static const PortraitMaterials maps = [] {
+        PortraitMaterials result;
+        if (const auto path = resolve_human_template_path(CharacterGender::male)) {
+            const auto dir = path->parent_path();
+            result.mouth = load_oral_mesh(dir / "human.vcrmouth");
+            result.oral_color = load_portrait_map(dir, "oral_color.vcrtexture.json", 512);
+            result.relief = load_portrait_map(dir, "portrait_relief.vcrtexture.json", 1024, 2048);
+            result.pigment[0] = load_portrait_map(dir, "female_portrait.vcrtexture.json", 1024);
+            result.pigment[1] = load_portrait_map(dir, "male_portrait.vcrtexture.json", 1024);
+        }
+        return result;
+    }();
+    return maps;
 }
 
 [[nodiscard]] const HumanBaseTemplate* get_human_base_template(
@@ -773,6 +950,12 @@ private:
     if (!load_human_base_template_file(*path, gender, tpl)) {
         return nullptr;
     }
+    auto shapes_path = *path;
+    shapes_path.replace_extension(".vcrshapes");
+    load_base_shapes(shapes_path, tpl);
+    auto fit_path = *path;
+    fit_path.replace_extension(".vcrfit");
+    load_portrait_fit(fit_path, tpl);
     // Optional for installations with older base assets. Decode once, off the render path.
     const auto complexion_name = gender == CharacterGender::female
         ? "female_complexion.vcrtexture.json" : "male_complexion.vcrtexture.json";
@@ -809,6 +992,15 @@ struct EvaluatedHumanTemplate {
     EvaluatedHumanTemplate eval{};
     eval.positions = tpl.base_positions;
     const std::size_t vcount = eval.positions.size();
+    if (body.base_model != CharacterBaseModel::classic) {
+        const auto& shape = tpl.base_shapes[static_cast<std::size_t>(body.base_model) - 1];
+        if (shape.size() != vcount) throw std::runtime_error("Character Studio base model data is missing");
+        for (std::size_t i = 0; i < vcount; ++i) eval.positions[i] += shape[i];
+    }
+    if (body.detail_tier == CharacterDetailTier::high) {
+        const auto identity = static_cast<std::size_t>(body.base_model);
+        for (const auto& fit : tpl.portrait_fit) eval.positions[fit.vertex] += fit.offsets[identity];
+    }
 
     float sw = body.shoulder_width;
     float cd = body.chest_depth;
@@ -991,6 +1183,11 @@ struct EvaluatedHumanTemplate {
     eval.bones[34U].model_pos =
         glm::mix(eval.bones[17U].model_pos, eval.bones[18U].model_pos, 0.50F);
 
+    if (body.detail_tier == CharacterDetailTier::high) {
+        // The lids sweep the globe about the same centre as the eye.
+        eval.bones[45].model_pos = eval.bones[43].model_pos;
+        eval.bones[46].model_pos = eval.bones[44].model_pos;
+    }
     // Anchor Jaw (38) posteriorly at the anatomical TMJ condyle hinge.
     const glm::vec3 eye_mid =
         0.5F * (eval.bones[43U].model_pos + eval.bones[44U].model_pos);
@@ -1005,7 +1202,7 @@ struct EvaluatedHumanTemplate {
 }
 
 [[nodiscard]] std::array<BoneModelSpec, character_total_bone_count>
-compute_character_bone_layout(const CharacterBodyParams& body) noexcept {
+compute_character_bone_layout(const CharacterBodyParams& body) {
     if (const HumanBaseTemplate* tpl = get_human_base_template(body.gender)) {
         return evaluate_human_template(body, *tpl).bones;
     }
@@ -1043,7 +1240,7 @@ struct MeshBuilder {
         out_index = static_cast<std::uint32_t>(vertices.size());
         vertices.push_back(v);
         CookedSkinVertex sanitized = skin;
-        sanitize_skin_vertex(sanitized, character_total_bone_count);
+        sanitize_skin_vertex(sanitized, character_high_bone_count);
         skin_vertices.push_back(sanitized);
         vertex_paint_targets.push_back(static_cast<std::uint8_t>(target));
         vertex_garment_zones.push_back(static_cast<std::uint8_t>(GarmentZoneId::none));
@@ -1221,18 +1418,19 @@ void emit_ellipsoid(
     const std::span<const std::uint8_t> buffer,
     const std::uint32_t dim,
     const float u,
-    const float v) noexcept {
+    const float v, std::uint32_t height = 0) noexcept {
+    if (height == 0) height = dim;
     if (dim == 0U ||
-        buffer.size() < static_cast<std::size_t>(dim) * static_cast<std::size_t>(dim) * 4U) {
+        buffer.size() < static_cast<std::size_t>(dim) * height * 4U) {
         return glm::vec4(0.0F);
     }
     const std::uint32_t max_coord = dim - 1U;
     const float fx = std::clamp(u, 0.0F, 1.0F) * static_cast<float>(max_coord);
-    const float fy = std::clamp(v, 0.0F, 1.0F) * static_cast<float>(max_coord);
+    const float fy = std::clamp(v, 0.0F, 1.0F) * static_cast<float>(height - 1);
     const auto x0 = static_cast<std::uint32_t>(fx);
     const auto y0 = static_cast<std::uint32_t>(fy);
     const std::uint32_t x1 = (std::min)(x0 + 1U, max_coord);
-    const std::uint32_t y1 = (std::min)(y0 + 1U, max_coord);
+    const std::uint32_t y1 = (std::min)(y0 + 1U, height - 1);
     const float tx = fx - static_cast<float>(x0);
     const float ty = fy - static_cast<float>(y0);
 
@@ -1498,6 +1696,30 @@ std::optional<CharacterRole> parse_character_role(const std::string_view token) 
     if (token == "companion") return CharacterRole::companion;
     if (token == "vendor") return CharacterRole::vendor;
     if (token == "boss") return CharacterRole::boss;
+    return std::nullopt;
+}
+
+std::string_view to_token(const CharacterDetailTier tier) noexcept {
+    const auto i = static_cast<std::size_t>(tier);
+    return i < character_tier_names.size() ? character_tier_names[i] : "medium";
+}
+
+std::string_view to_token(const CharacterBaseModel model) noexcept {
+    const auto i = static_cast<std::size_t>(model);
+    return i < character_base_names.size() ? character_base_names[i] : "classic";
+}
+
+std::optional<CharacterDetailTier> parse_character_detail_tier(const std::string_view token) noexcept {
+    for (std::size_t i = 0; i < character_tier_names.size(); ++i) {
+        if (token == character_tier_names[i]) return static_cast<CharacterDetailTier>(i);
+    }
+    return std::nullopt;
+}
+
+std::optional<CharacterBaseModel> parse_character_base_model(const std::string_view token) noexcept {
+    for (std::size_t i = 0; i < character_base_names.size(); ++i) {
+        if (token == character_base_names[i]) return static_cast<CharacterBaseModel>(i);
+    }
     return std::nullopt;
 }
 
@@ -1935,6 +2157,8 @@ void sanitize_character_package(CharacterPackage& p) noexcept {
     }
 
     auto& b = p.body;
+    if (static_cast<std::size_t>(b.base_model) >= character_base_names.size()) b.base_model = CharacterBaseModel::classic;
+    if (static_cast<std::size_t>(b.detail_tier) >= character_tier_names.size()) b.detail_tier = CharacterDetailTier::medium;
     if (b.gender != CharacterGender::female && b.gender != CharacterGender::male) {
         b.gender = CharacterGender::male;
     }
@@ -2146,11 +2370,13 @@ bool load_character_package_file(
         const Json& b = doc["body"];
         pkg.extra_body_json = extract_unknown_keys_json(
             b,
-            {"gender", "archetype", "height_meters", "shoulder_width", "chest_depth",
+            {"gender", "base_model", "detail_tier", "archetype", "height_meters", "shoulder_width", "chest_depth",
              "waist_width", "hip_width", "musculature", "body_fat",
              "arm_length", "leg_length", "face", "skin_color",
              "skin_roughness", "skin_subsurface_strength", "freckles",
              "age_wear", "lip_tint"});
+        pkg.body.base_model = parse_character_base_model(b.value("base_model", "classic")).value_or(CharacterBaseModel::classic);
+        pkg.body.detail_tier = parse_character_detail_tier(b.value("detail_tier", "medium")).value_or(CharacterDetailTier::medium);
         if (const auto g = parse_character_gender(b.value("gender", "male"))) {
             pkg.body.gender = *g;
         }
@@ -2387,6 +2613,8 @@ bool save_character_package_file(
 
     Json body_json{
         {"gender", to_token(p.body.gender)},
+        {"base_model", to_token(p.body.base_model)},
+        {"detail_tier", to_token(p.body.detail_tier)},
         {"archetype", to_token(p.body.archetype)},
         {"height_meters", p.body.height_meters},
         {"shoulder_width", p.body.shoulder_width},
@@ -2650,6 +2878,20 @@ CookedSkeletonAsset build_character_skeleton(const CharacterPackage& input_pkg) 
         }
         model_mats[i] = glm::translate(glm::mat4(1.0F), layout[i].model_pos);
         b.inverse_bind_matrix = glm::inverse(model_mats[i]);
+    }
+    if (pkg.body.detail_tier == CharacterDetailTier::high) {
+        constexpr std::array names{"Eyelid_Lower_L", "Eyelid_Lower_R", "Cheek_L", "Cheek_R"};
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            const auto eye = layout[43 + i % 2].model_pos;
+            const auto corner = layout[41 + i % 2].model_pos;
+            const glm::vec3 pos = i < 2 ? eye : glm::mix(eye, corner, 0.55F);
+            SkeletonBone bone{};
+            bone.name = names[i];
+            bone.parent_index = 6;
+            bone.local_bind_translation = pos - layout[6].model_pos;
+            bone.inverse_bind_matrix = glm::translate(glm::mat4(1.0F), -pos);
+            skel.bones.push_back(std::move(bone));
+        }
     }
     if (uses_character_hair_motion(pkg.wardrobe)) {
         const float scale = pkg.body.face.head_scale * pkg.body.height_meters / 1.78F;
@@ -3007,7 +3249,7 @@ struct ClipVert {
         for (std::size_t k = 0U; k < 4U; ++k) {
             const float w = sv.weights[k] * factor;
             const std::uint16_t j = sv.joints[k];
-            if (w <= 1.0e-6F || j >= character_total_bone_count) {
+            if (w <= 1.0e-6F || j >= character_high_bone_count) {
                 continue;
             }
             bool merged = false;
@@ -3332,10 +3574,16 @@ void emit_clipped_template_part(
     const std::span<const std::uint32_t> indices) {
     CharacterGroomInputs in{};
     in.gender = pkg.body.gender;
+    in.detail_tier = pkg.body.detail_tier;
     in.hair_style = pkg.wardrobe.hair_style;
     in.has_beard = pkg.wardrobe.has_beard;
     in.seed = pkg.identity.seed;
     in.settings = pkg.wardrobe.groom;
+    if (pkg.body.detail_tier == CharacterDetailTier::low) {
+        in.settings.density *= 0.30F;
+        in.settings.width *= 1.45F;
+    }
+    if (pkg.body.detail_tier == CharacterDetailTier::high) in.hair_bone_start = character_high_bone_count;
     const float h = pkg.body.height_meters / 1.78F;
     in.head_scale = pkg.body.face.head_scale * h;
     in.head_center = eval.bones[6].model_pos;
@@ -3347,7 +3595,8 @@ void emit_clipped_template_part(
     // Preserve welded template IDs for the facial landmark chains. Append the rendered
     // edge midpoints so follicles can sample the subdivided, sculpted skin itself.
     in.body_positions = eval.positions;
-    in.body_skin = tpl.skin_weights;
+    in.body_skin = pkg.body.detail_tier == CharacterDetailTier::high && !tpl.portrait_skin.empty()
+        ? tpl.portrait_skin : tpl.skin_weights;
     in.landmark_chains = tpl.landmark_chains;
 
     const TemplatePart& body_part = tpl.parts[part_body];
@@ -3372,40 +3621,33 @@ void emit_clipped_template_part(
     const auto growth_weight = [&](const glm::vec3& p) noexcept {
         return character_scalp_growth_weight(p, in.gender, in.head_center, eye_y, in.neck_center.y, hs);
     };
-    std::unordered_map<std::uint32_t, std::uint32_t> midpoints;
+    std::unordered_map<std::uint32_t, std::uint32_t> mesh_to_body;
     float crown_y = std::numeric_limits<float>::lowest();
     float chin_y = std::numeric_limits<float>::max();
     for (const auto& patch : patches) {
-        const std::size_t source_first = patch.template_first_index;
-        const std::size_t skin_first = patch.mesh_first_index;
-        if (source_first + 2 >= body_part.indices.size() || skin_first + 11 >= indices.size()) continue;
-        std::array<std::uint32_t, 3> corners{}, edges{};
+        const std::size_t first = patch.template_first_index;
         bool all_head = true;
-        // The first three children start at the original corners, followed by
-        // the midpoint of the outgoing edge. The fourth is the central triangle.
-        for (std::size_t k = 0; k < corners.size(); ++k) {
-            const auto& c = body_part.corners[body_part.indices[source_first + k]];
-            const auto vi = indices[skin_first + 3 * k];
-            const auto ei = indices[skin_first + 3 * k + 1];
-            if (vi >= vertices.size() || ei >= vertices.size() || vi >= skin.size() || ei >= skin.size()) {
-                throw std::runtime_error("Head patch references missing skin vertices");
-            }
-            const auto& p = vertices[vi].position;
-            corners[k] = c.vid;
-            in.body_positions[c.vid] = {p[0], p[1], p[2]};
-            all_head = all_head && static_cast<TemplateRegion>(c.region) == TemplateRegion::head;
-            const auto [it, added] = midpoints.try_emplace(ei, static_cast<std::uint32_t>(in.body_positions.size()));
-            if (added) {
-                const auto& m = vertices[ei].position;
-                in.body_positions.emplace_back(m[0], m[1], m[2]);
-                in.body_skin.push_back(skin[ei]);
-            }
-            edges[k] = it->second;
+        for (std::size_t k = 0; k < 3; ++k) {
+            const auto& corner = body_part.corners[body_part.indices[first + k]];
+            const auto v = patch.mesh_corners[k];
+            const auto& p = vertices[v].position;
+            in.body_positions[corner.vid] = {p[0], p[1], p[2]};
+            in.body_skin[corner.vid] = skin[v];
+            mesh_to_body.emplace(v, corner.vid);
+            all_head = all_head && static_cast<TemplateRegion>(corner.region) == TemplateRegion::head;
         }
-        const std::array children{
-            std::array{corners[0], edges[0], edges[2]}, std::array{corners[1], edges[1], edges[0]},
-            std::array{corners[2], edges[2], edges[1]}, edges};
-        for (const auto& tri : children) {
+        for (std::size_t j = 0; j < patch.mesh_index_count; j += 3) {
+            std::array<std::uint32_t, 3> tri{};
+            for (std::size_t k = 0; k < 3; ++k) {
+                const auto v = indices[patch.mesh_first_index + j + k];
+                const auto [it, added] = mesh_to_body.try_emplace(v, static_cast<std::uint32_t>(in.body_positions.size()));
+                if (added) {
+                    const auto& p = vertices[v].position;
+                    in.body_positions.emplace_back(p[0], p[1], p[2]);
+                    in.body_skin.push_back(skin[v]);
+                }
+                tri[k] = it->second;
+            }
             if (collect_scalp) in.head_triangles.push_back(tri);
             if (!all_head) continue;
             const auto& a = in.body_positions[tri[0]];
@@ -3445,6 +3687,8 @@ void emit_subdivided_body_part(
     const std::span<const glm::vec3> welded_normals,
     const std::span<const CookedSkinVertex> skin_weights,
     const CharacterPaintTarget target,
+    const CharacterDetailTier tier,
+    const float front_face_z,
     std::vector<CharacterHeadSkinPatch>& head_patches,
     const TriPred& tri_pred) {
     if (part.corners.empty() || part.indices.size() < 3U) {
@@ -3549,40 +3793,90 @@ void emit_subdivided_body_part(
     mb.vertex_paint_targets.reserve(mb.vertex_paint_targets.size() + kept_tris * 2U);
     mb.indices.reserve(mb.indices.size() + kept_tris * 12U);
 
+    std::unordered_map<std::uint64_t, std::uint32_t> portrait_edges;
+    const auto portrait_midpoint = [&](std::uint32_t a, std::uint32_t b) {
+        if (a > b) std::swap(a, b);
+        const auto key = (static_cast<std::uint64_t>(a) << 32U) | b;
+        if (const auto it = portrait_edges.find(key); it != portrait_edges.end()) return it->second;
+        const auto& va = mb.vertices[a];
+        const auto& vb = mb.vertices[b];
+        const glm::vec3 pa(va.position[0], va.position[1], va.position[2]);
+        const glm::vec3 pb(vb.position[0], vb.position[1], vb.position[2]);
+        const glm::vec3 na(va.normal[0], va.normal[1], va.normal[2]);
+        const glm::vec3 nb(vb.normal[0], vb.normal[1], vb.normal[2]);
+        const glm::vec3 d = pb - pa;
+        const float curvature = 0.125F * glm::smoothstep(0.25F, 0.75F, glm::dot(na, nb));
+        const auto pos = (pa + pb) * 0.5F - curvature * (glm::dot(d, na) * na - glm::dot(d, nb) * nb);
+        const glm::vec2 uv(0.5F * (va.texcoord[0] + vb.texcoord[0]), 1.0F - 0.5F * (va.texcoord[1] + vb.texcoord[1]));
+        const auto sk = lerp_skin_vertex(mb.skin_vertices[a], mb.skin_vertices[b], 0.5F);
+        std::uint32_t mid = 0;
+        mb.add_triangle_vertex(pos, na + nb, uv, sk, target, mid);
+        portrait_edges.emplace(key, mid);
+        return mid;
+    };
+    const auto emit_triangle = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c) {
+        mb.indices.insert(mb.indices.end(), {a, b, c});
+    };
+    const auto emit_child = [&](std::array<std::uint32_t, 3> v, std::array<bool, 3> refine) {
+        if (refine[0] && refine[1] && refine[2]) {
+            const auto ab = portrait_midpoint(v[0], v[1]);
+            const auto bc = portrait_midpoint(v[1], v[2]);
+            const auto ca = portrait_midpoint(v[2], v[0]);
+            emit_triangle(v[0], ab, ca);
+            emit_triangle(ab, v[1], bc);
+            emit_triangle(ca, bc, v[2]);
+            emit_triangle(ab, bc, ca);
+            return;
+        }
+        // Adjacent faces agree on each edge, including across UV seams.
+        for (std::size_t k = 0; k < 3; ++k) {
+            const auto j = (k + 1) % 3;
+            if (refine[k] && refine[j]) {
+                const auto mid = portrait_midpoint(v[k], v[j]);
+                emit_triangle(v[k], mid, v[(k + 2) % 3]);
+                emit_triangle(mid, v[j], v[(k + 2) % 3]);
+                return;
+            }
+        }
+        emit_triangle(v[0], v[1], v[2]);
+    };
+
+    std::vector<bool> detailed;
+    if (tier == CharacterDetailTier::high) {
+        detailed.resize(positions.size(), false);
+        for (const auto& corner : part.corners) {
+            const auto region = static_cast<TemplateRegion>(corner.region);
+            if (region == TemplateRegion::hand || (region == TemplateRegion::head && positions[corner.vid].z >= front_face_z)) {
+                detailed[corner.vid] = true;
+            }
+        }
+    }
     for (const std::size_t i : kept_faces) {
-        const auto c0 = part.indices[i];
-        const auto c1 = part.indices[i + 1U];
-        const auto c2 = part.indices[i + 2U];
-        const auto head_or_neck = [&](std::uint32_t corner) noexcept {
+        const auto c0 = part.indices[i], c1 = part.indices[i + 1], c2 = part.indices[i + 2];
+        const auto v0 = get_corner_vertex(c0), v1 = get_corner_vertex(c1), v2 = get_corner_vertex(c2);
+        const auto first = static_cast<std::uint32_t>(mb.indices.size());
+        if (tier == CharacterDetailTier::low) {
+            emit_triangle(v0, v1, v2);
+        } else {
+            const auto ab = get_edge_midpoint_vertex(c0, c1);
+            const auto bc = get_edge_midpoint_vertex(c1, c2);
+            const auto ca = get_edge_midpoint_vertex(c2, c0);
+            const bool a = !detailed.empty() && detailed[part.corners[c0].vid];
+            const bool b = !detailed.empty() && detailed[part.corners[c1].vid];
+            const bool c = !detailed.empty() && detailed[part.corners[c2].vid];
+            emit_child({v0, ab, ca}, {a, a && b, c && a});
+            emit_child({v1, bc, ab}, {b, b && c, a && b});
+            emit_child({v2, ca, bc}, {c, c && a, b && c});
+            emit_child({ab, bc, ca}, {a && b, b && c, c && a});
+        }
+        const auto head_or_neck = [&](std::uint32_t corner) {
             const auto region = static_cast<TemplateRegion>(part.corners[corner].region);
             return region == TemplateRegion::head || region == TemplateRegion::neck;
         };
         if (head_or_neck(c0) && head_or_neck(c1) && head_or_neck(c2)) {
-            head_patches.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(mb.indices.size())});
+            head_patches.push_back({static_cast<std::uint32_t>(i), first,
+                static_cast<std::uint32_t>(mb.indices.size()) - first, {v0, v1, v2}});
         }
-
-        const std::uint32_t v0 = get_corner_vertex(c0);
-        const std::uint32_t v1 = get_corner_vertex(c1);
-        const std::uint32_t v2 = get_corner_vertex(c2);
-        const std::uint32_t e01 = get_edge_midpoint_vertex(c0, c1);
-        const std::uint32_t e12 = get_edge_midpoint_vertex(c1, c2);
-        const std::uint32_t e20 = get_edge_midpoint_vertex(c2, c0);
-
-        mb.indices.push_back(v0);
-        mb.indices.push_back(e01);
-        mb.indices.push_back(e20);
-
-        mb.indices.push_back(v1);
-        mb.indices.push_back(e12);
-        mb.indices.push_back(e01);
-
-        mb.indices.push_back(v2);
-        mb.indices.push_back(e20);
-        mb.indices.push_back(e12);
-
-        mb.indices.push_back(e01);
-        mb.indices.push_back(e12);
-        mb.indices.push_back(e20);
     }
 
 }
@@ -3679,6 +3973,61 @@ void recompute_uv_derivative_tangents_for_submeshes(MeshBuilder& mb) {
 
 }  // namespace
 
+// Build the iris and optical shell around the fitted globe and its animated pivot.
+// Rings at the limbus keep the corneal highlight smooth in a portrait close-up.
+static void emit_portrait_eye_shell(MeshBuilder& mesh, const TemplatePart& carrier,
+    const EvaluatedHumanTemplate& eval, float head_scale, bool cornea) {
+    constexpr std::uint32_t sectors = 40;
+    constexpr std::array rings{.055F, .11F, .16F, .22F, .29F, .36F, .42F, .46F,
+        .52F, .62F, .77F, .94F, 1.12F, 1.34F, 1.56F, 1.79F, 2.03F, 2.28F, 2.54F, 2.82F};
+    for (std::uint16_t joint : {std::uint16_t{43}, std::uint16_t{44}}) {
+        const glm::vec3 center = eval.bones[joint].model_pos;
+        glm::vec3 radius(.001F);
+        for (const auto& corner : carrier.corners) {
+            const auto& p = eval.positions[corner.vid];
+            if ((p.x >= 0.F) == (joint == 43)) radius = glm::max(radius, glm::abs(p - center));
+        }
+        CookedSkinVertex skin{};
+        skin.joints[0] = joint;
+        skin.weights[0] = 1.F;
+        const auto vertex = [&](const glm::vec3& direction) {
+            const float radial = std::hypot(direction.x, direction.y);
+            const glm::vec3 normal = glm::normalize(direction / radius);
+            glm::vec3 p = center + direction * radius;
+            const float optical = direction.z > 0.F ?
+                1.F - smoothstep_f(radial, 0.F, .47F) : 0.F;
+            p += normal * (head_scale * (cornea ? .00019F + .0010F * optical : -.00085F * optical));
+            std::uint32_t index{};
+            mesh.add_triangle_vertex(p, normal, {.5F + .49F * direction.x, .5F - .49F * direction.y},
+                skin, CharacterPaintTarget::skin, index);
+            return index;
+        };
+        const auto front = vertex({0, 0, 1});
+        std::uint32_t previous = 0;
+        for (const float polar : rings) {
+            if (cornea && polar > 1.56F) break;
+            const auto first = static_cast<std::uint32_t>(mesh.vertices.size());
+            for (std::uint32_t k = 0; k < sectors; ++k) {
+                const float angle = glm::two_pi<float>() * static_cast<float>(k) / sectors;
+                vertex({std::sin(polar) * std::cos(angle), std::sin(polar) * std::sin(angle), std::cos(polar)});
+            }
+            for (std::uint32_t k = 0; k < sectors; ++k) {
+                const auto j = (k + 1U) % sectors;
+                if (first == front + 1U) mesh.indices.insert(mesh.indices.end(), {front, first + k, first + j});
+                else mesh.indices.insert(mesh.indices.end(), {previous + k, first + k, first + j,
+                    previous + k, first + j, previous + j});
+            }
+            previous = first;
+        }
+        if (!cornea) {
+            const auto back = vertex({0, 0, -1});
+            for (std::uint32_t k = 0; k < sectors; ++k) {
+                mesh.indices.insert(mesh.indices.end(), {previous + k, back, previous + (k + 1U) % sectors});
+            }
+        }
+    }
+}
+
 CharacterMeshBuildResult build_character_mesh(const CharacterPackage& input_pkg) {
     CharacterPackage pkg = input_pkg;
     sanitize_character_package(pkg);
@@ -3707,6 +4056,10 @@ CharacterMeshBuildResult build_character_mesh(const CharacterPackage& input_pkg)
     };
 
     const HumanBaseTemplate* const tpl = get_human_base_template(pkg.body.gender);
+    if ((pkg.body.detail_tier == CharacterDetailTier::high && (!tpl || tpl->portrait_skin.empty())) ||
+        (pkg.body.base_model != CharacterBaseModel::classic && !tpl)) {
+        throw std::runtime_error("Missing Character Studio base library for the selected model");
+    }
     if (tpl != nullptr) {
         const EvaluatedHumanTemplate eval = evaluate_human_template(pkg.body, *tpl);
         const auto& bones = eval.bones;
@@ -3783,6 +4136,7 @@ CharacterMeshBuildResult build_character_mesh(const CharacterPackage& input_pkg)
                 }
             }
 
+            const bool portrait = pkg.body.detail_tier == CharacterDetailTier::high;
             const std::uint32_t skin_v_start = static_cast<std::uint32_t>(mb.vertices.size());
             const std::uint32_t skin_i_start = static_cast<std::uint32_t>(mb.indices.size());
             emit_subdivided_body_part(
@@ -3790,21 +4144,79 @@ CharacterMeshBuildResult build_character_mesh(const CharacterPackage& input_pkg)
                 body_part,
                 eval.positions,
                 skin_normals,
-                tpl->skin_weights,
+                pkg.body.detail_tier == CharacterDetailTier::high ? tpl->portrait_skin : tpl->skin_weights,
                 CharacterPaintTarget::skin,
+                pkg.body.detail_tier,
+                bones[43].model_pos.z - 0.04F * hs,
                 result.head_skin_patches,
                 [&](const TemplateCorner& c0, const TemplateCorner& c1, const TemplateCorner& c2) noexcept {
+                    if (portrait && static_cast<TemplateRegion>(c0.region) == TemplateRegion::inner_mouth) return false;
                     return ring1_uncovered[c0.vid] != 0U ||
                            ring1_uncovered[c1.vid] != 0U ||
                            ring1_uncovered[c2.vid] != 0U;
                 });
 
+            if (portrait) {
+                const auto& maps = portrait_materials();
+                if (maps.relief.empty() || maps.pigment[static_cast<std::size_t>(pkg.body.gender)].empty()) {
+                    throw std::runtime_error("Missing High portrait materials");
+                }
+                // The broad relief goes into the deforming surface. The tangent
+                // map carries the sub-vertex frequencies in the same UV frame.
+                std::vector<bool> displaced(mb.vertices.size());
+                for (const auto& patch : result.head_skin_patches) {
+                    for (std::uint32_t k = 0; k < patch.mesh_index_count; ++k) {
+                        const auto index = mb.indices[patch.mesh_first_index + k];
+                        if (displaced[index]) continue;
+                        displaced[index] = true;
+                        auto& vertex = mb.vertices[index];
+                        const float u = (vertex.texcoord[0] - 0.75F) * 4.0F;
+                        const float v = (0.75F - vertex.texcoord[1]) * 2.0F;
+                        if (u < 0 || u > 1 || v < 0 || v > 1) continue;
+                        const auto relief = sample_rgba_buffer_bilinear(maps.relief, 1024, u, v, 2048);
+                        const float depth = (relief.a - 128.F / 255.F) * (0.0055F * hs);
+                        for (std::size_t axis = 0; axis < 3; ++axis) vertex.position[axis] += vertex.normal[axis] * depth;
+                    }
+                }
+            }
+            if (!pkg.sculpt_strokes.empty()) {
+                apply_sculpt_strokes_to_mesh(pkg.sculpt_strokes, mb.vertices, mb.vertices.size());
+            }
+            // The fitted control mesh provides welded shading normals across eyelid and
+            // nostril seams. The registered scan normal carries the sub-vertex relief.
             if (!pkg.sculpt_strokes.empty() && mb.vertices.size() > skin_v_start) {
-                apply_sculpt_strokes_to_mesh(
-                    pkg.sculpt_strokes, mb.vertices, mb.vertices.size());
                 recompute_vertex_normals_range(mb, skin_v_start, skin_i_start);
             }
             end_submesh(std::move(skin_sub));
+        }
+
+        if (pkg.body.detail_tier == CharacterDetailTier::high) {
+            // The dental arches track the original avatar's morphed oral cage.
+            // Upper teeth ride the skull, lower teeth and the tongue ride the jaw.
+            const auto& mouth = portrait_materials().mouth;
+            if (eval.positions.size() <= std::max<std::size_t>(15111, mouth.largest_anchor) || mouth.vertices.empty()) {
+                throw std::runtime_error("Missing or incompatible High oral mesh");
+            }
+            const auto& pos = eval.positions;
+            const glm::vec3 cage_scale(
+                std::abs(pos[15077].x - pos[15111].x) / .05002F,
+                std::abs(pos[14993].y - pos[15061].y) / .03132F,
+                std::abs(pos[15061].z - pos[15068].z) / .04465F);
+            PbrMaterial material{};
+            material.roughness = .46F;
+            auto oral = begin_submesh("inner_mouth", CharacterPaintTarget::skin, material);
+            const auto first_v = static_cast<std::uint32_t>(mb.vertices.size());
+            for (const auto& v : mouth.vertices) {
+                glm::vec3 point = pos[v.cage[0]] * v.weights.x + pos[v.cage[1]] * v.weights.y +
+                    pos[v.cage[2]] * v.weights.z + v.offset * cage_scale;
+                if (v.uv.y > .75F) point += glm::vec3(0.F, -.006F, -.009F) * hs;
+                std::uint32_t index{};
+                mb.add_triangle_vertex(point, {0, 0, 1}, v.uv, tpl->skin_weights[v.cage[0]],
+                    CharacterPaintTarget::skin, index);
+            }
+            for (const auto index : mouth.indices) mb.indices.push_back(first_v + index);
+            recompute_vertex_normals_range(mb, first_v, oral.first_index);
+            end_submesh(std::move(oral));
         }
 
         // ---- Submesh 1: Two-Shell Glossy Eyes (Inner Iris/Sclera + Outer Cornea Dome) ----
@@ -3820,36 +4232,41 @@ CharacterMeshBuildResult build_character_mesh(const CharacterPackage& input_pkg)
 
             const std::uint32_t eye_v_start = static_cast<std::uint32_t>(mb.vertices.size());
             const std::uint32_t eye_i_start = static_cast<std::uint32_t>(mb.indices.size());
-            emit_template_part_subset(
-                mb,
-                tpl->parts[part_eyes],
-                eval.positions,
-                eyes_normals,
-                0.0F,
-                CharacterPaintTarget::skin,
-                [](const TemplateCorner&, const TemplateCorner&, const TemplateCorner&) noexcept {
-                    return true;
-                },
-                [hs](const TemplateCorner& c, const glm::vec3& p, const glm::vec3& n) noexcept {
-                    const float rad = std::hypot((c.u - 0.5F) * 2.0F, (c.v - 0.5F) * 2.0F);
-                    if (rad < 0.465F) {
-                        const float k = rad / 0.465F;
-                        const float concave = 1.0F - k * k;
-                        return p - n * (0.00085F * hs * concave);
-                    }
-                    return p;
-                },
-                [](const TemplateCorner& c, const glm::vec3&) noexcept {
-                    return glm::vec2(c.u, c.v);
-                },
-                [&](const TemplateCorner& c, const glm::vec3&) noexcept {
-                    return tpl->skin_weights[c.vid];
-                });
+            if (pkg.body.detail_tier == CharacterDetailTier::high) {
+                emit_portrait_eye_shell(mb, tpl->parts[part_eyes], eval, hs, false);
+            } else {
+                emit_template_part_subset(
+                    mb,
+                    tpl->parts[part_eyes],
+                    eval.positions,
+                    eyes_normals,
+                    0.0F,
+                    CharacterPaintTarget::skin,
+                    [](const TemplateCorner&, const TemplateCorner&, const TemplateCorner&) noexcept {
+                        return true;
+                    },
+                    [hs](const TemplateCorner& c, const glm::vec3& p, const glm::vec3& n) noexcept {
+                        const float rad = std::hypot((c.u - 0.5F) * 2.0F, (c.v - 0.5F) * 2.0F);
+                        if (rad < 0.465F) {
+                            const float k = rad / 0.465F;
+                            const float concave = 1.0F - k * k;
+                            return p - n * (0.00085F * hs * concave);
+                        }
+                        return p;
+                    },
+                    [](const TemplateCorner& c, const glm::vec3&) noexcept {
+                        return glm::vec2(c.u, c.v);
+                    },
+                    [&](const TemplateCorner& c, const glm::vec3&) noexcept {
+                        return tpl->skin_weights[c.vid];
+                    });
+            }
             recompute_vertex_normals_range(mb, eye_v_start, eye_i_start);
             end_submesh(std::move(eye_sub));
 
             PbrMaterial cornea_mat{};
-            cornea_mat.base_color = glm::vec4(1.0F, 1.0F, 1.0F, 0.032F);
+            cornea_mat.base_color = glm::vec4(1.F, 1.F, 1.F,
+                pkg.body.detail_tier == CharacterDetailTier::high ? .005F : .032F);
             cornea_mat.metallic = 0.0F;
             cornea_mat.roughness = 0.022F;
             cornea_mat.ior = 1.376F;
@@ -3859,33 +4276,37 @@ CharacterMeshBuildResult build_character_mesh(const CharacterPackage& input_pkg)
 
             const std::uint32_t cornea_v_start = static_cast<std::uint32_t>(mb.vertices.size());
             const std::uint32_t cornea_i_start = static_cast<std::uint32_t>(mb.indices.size());
-            emit_template_part_subset(
-                mb,
-                tpl->parts[part_eyes],
-                eval.positions,
-                eyes_normals,
-                0.0F,
-                CharacterPaintTarget::skin,
-                [&](const TemplateCorner& c0, const TemplateCorner& c1, const TemplateCorner& c2) noexcept {
-                    const auto front_eye = [&](const TemplateCorner& c) noexcept {
-                        const glm::vec3& p = eval.positions[c.vid];
-                        const glm::vec3& eye_c =
-                            (p.x >= 0.0F) ? bones[43].model_pos : bones[44].model_pos;
-                        return p.z > eye_c.z - 0.002F * hs;
-                    };
-                    return front_eye(c0) || front_eye(c1) || front_eye(c2);
-                },
-                [hs](const TemplateCorner& c, const glm::vec3& p, const glm::vec3& n) noexcept {
-                    const float rad = std::hypot((c.u - 0.5F) * 2.0F, (c.v - 0.5F) * 2.0F);
-                    const float dome = std::pow(std::clamp((0.48F - rad) / 0.48F, 0.0F, 1.0F), 1.4F);
-                    return p + n * ((0.00028F + 0.00095F * dome) * hs);
-                },
-                [](const TemplateCorner& c, const glm::vec3&) noexcept {
-                    return glm::vec2(c.u, c.v);
-                },
-                [&](const TemplateCorner& c, const glm::vec3&) noexcept {
-                    return tpl->skin_weights[c.vid];
-                });
+            if (pkg.body.detail_tier == CharacterDetailTier::high) {
+                emit_portrait_eye_shell(mb, tpl->parts[part_eyes], eval, hs, true);
+            } else {
+                emit_template_part_subset(
+                    mb,
+                    tpl->parts[part_eyes],
+                    eval.positions,
+                    eyes_normals,
+                    0.0F,
+                    CharacterPaintTarget::skin,
+                    [&](const TemplateCorner& c0, const TemplateCorner& c1, const TemplateCorner& c2) noexcept {
+                        const auto front_eye = [&](const TemplateCorner& c) noexcept {
+                            const glm::vec3& p = eval.positions[c.vid];
+                            const glm::vec3& eye_c =
+                                (p.x >= 0.0F) ? bones[43].model_pos : bones[44].model_pos;
+                            return p.z > eye_c.z - 0.002F * hs;
+                        };
+                        return front_eye(c0) || front_eye(c1) || front_eye(c2);
+                    },
+                    [hs](const TemplateCorner& c, const glm::vec3& p, const glm::vec3& n) noexcept {
+                        const float rad = std::hypot((c.u - 0.5F) * 2.0F, (c.v - 0.5F) * 2.0F);
+                        const float dome = std::pow(std::clamp((0.48F - rad) / 0.48F, 0.0F, 1.0F), 1.4F);
+                        return p + n * ((0.00028F + 0.00095F * dome) * hs);
+                    },
+                    [](const TemplateCorner& c, const glm::vec3&) noexcept {
+                        return glm::vec2(c.u, c.v);
+                    },
+                    [&](const TemplateCorner& c, const glm::vec3&) noexcept {
+                        return tpl->skin_weights[c.vid];
+                    });
+            }
             recompute_vertex_normals_range(mb, cornea_v_start, cornea_i_start);
             end_submesh(std::move(cornea_sub));
         }
@@ -4268,9 +4689,14 @@ std::vector<BakedPbrTextureSet> bake_character_textures(
     const std::uint32_t requested_res) {
     CharacterPackage pkg = input_pkg;
     sanitize_character_package(pkg);
-    const std::uint32_t skin_res = std::clamp(requested_res, 64U, character_default_texture_size);
+    const bool low = pkg.body.detail_tier == CharacterDetailTier::low;
+    const auto simple_skin = low ? std::span<const std::uint8_t>(low_complexion()) : std::span<const std::uint8_t>{};
+    const std::uint32_t native_res = low ? 1024U :
+        pkg.body.detail_tier == CharacterDetailTier::high ? character_max_texture_size : character_default_texture_size;
+    const std::uint32_t skin_res = std::clamp(requested_res == 0 ? native_res : requested_res, 64U, native_res);
 
     const HumanBaseTemplate* const tpl = get_human_base_template(pkg.body.gender);
+    const PortraitMaterials* const portrait = pkg.body.detail_tier == CharacterDetailTier::high ? &portrait_materials() : nullptr;
     bool need_skin_raster = false;
     bool need_groom_inputs = false;
     for (const CharacterSubmeshBuild& sub : mesh.submeshes) {
@@ -4315,7 +4741,10 @@ std::vector<BakedPbrTextureSet> bake_character_textures(
     outputs.reserve(mesh.submeshes.size());
 
     for (const CharacterSubmeshBuild& sub : mesh.submeshes) {
-        const std::uint32_t res = sub.name == "skin" ? skin_res : std::min(skin_res, 1024U);
+        const bool outfit = sub.name == "outfit_primary" || sub.name == "outfit_secondary";
+        const std::uint32_t slot_limit = sub.name == "inner_mouth" ? 512U :
+            low ? (outfit ? 512U : 256U) : portrait && outfit ? 2048U : 1024U;
+        const std::uint32_t res = sub.name == "skin" ? skin_res : std::min(skin_res, slot_limit);
         const std::size_t byte_count = static_cast<std::size_t>(res) * res * 4U;
         if (sub.name == "outfit_primary" || sub.name == "outfit_secondary") {
             outputs.push_back(bake_character_wardrobe_textures(pkg, mesh, sub, res));
@@ -4330,8 +4759,8 @@ std::vector<BakedPbrTextureSet> bake_character_textures(
                 pkg.wardrobe.hair_color,
                 pkg.wardrobe.wear_and_tear,
                 pkg.paint_strokes,
-                (std::min)(512U, res),
-                (std::min)(512U, res)));
+                std::min(hair_clump_lut_columns, skin_res),
+                std::min(low ? 128U : portrait ? 1024U : 512U, res)));
             continue;
         }
 
@@ -4366,7 +4795,7 @@ std::vector<BakedPbrTextureSet> bake_character_textures(
         }
 
         std::vector<CharacterPaintStroke> slot_strokes;
-        if (sub.name != "eyes") {
+        if (sub.name != "eyes" && sub.name != "inner_mouth") {
             for (const CharacterPaintStroke& ps : pkg.paint_strokes) {
                 if (ps.target == sub.paint_target) {
                     slot_strokes.push_back(ps);
@@ -4412,16 +4841,34 @@ std::vector<BakedPbrTextureSet> bake_character_textures(
                 float roughness = sub.material.roughness;
                 float ao = 1.0F;
 
-                if (sub.name == "eyes") {
+                if (sub.name == "inner_mouth" && portrait) {
+                    const auto sample = sample_rgba_buffer_bilinear(portrait->oral_color, 512, u, v);
+                    // The lips and cheeks occlude most of the ambient hemisphere.
+                    col = glm::vec3(srgb_to_linear_channel(sample.r), srgb_to_linear_channel(sample.g),
+                        srgb_to_linear_channel(sample.b)) * (v < .75F ? .72F : .12F);
+                    ao = v < .75F ? .58F : .36F;
+                    roughness = v < .75F ? .40F : .48F;
+                } else if (sub.name == "eyes") {
                     const float dx = (u - 0.5F) * 2.0F;
                     const float dy = (v - 0.5F) * 2.0F;
                     const float rad = std::hypot(dx, dy);
-                    if (tpl && !tpl->eye_rgba.empty()) {
+                    if (low) {
+                        const float iris = 1.F - smoothstep_f(rad, .40F, .46F);
+                        const float limbus = 1.F - .52F * smoothstep_f(rad, .32F, .43F);
+                        col = glm::mix(glm::vec3(.61F, .58F, .54F), eye_lin * limbus, iris);
+                        col = glm::mix(glm::vec3(.006F, .005F, .005F), col, smoothstep_f(rad, .13F, .17F));
+                        roughness = .34F;
+                    } else if (tpl && !tpl->eye_rgba.empty()) {
                         const glm::vec4 eye = sample_rgba_buffer_bilinear(tpl->eye_rgba, 512U, u, v);
                         const glm::vec3 reflectance(srgb_to_linear_channel(eye.r),
                             srgb_to_linear_channel(eye.g), srgb_to_linear_channel(eye.b));
                         col = reflectance * glm::mix(glm::vec3(1.0F),
                             glm::vec3(0.07F) + eye_lin * 2.05F, eye.a);
+                        if (portrait) {
+                            // Preserve iris fibres with a dark pupil under the separate cornea.
+                            col *= glm::mix(0.16F, 1.0F, smoothstep_f(rad, 0.12F, 0.18F));
+                            col *= 1.F - 0.25F * eye.a * smoothstep_f(rad, 0.32F, 0.44F);
+                        }
                         const float stroma = eye.a * smoothstep_f(rad, 0.10F, 0.18F);
                         nrm = glm::normalize(glm::vec3(-dx * stroma * 0.30F, -dy * stroma * 0.30F, 1.0F));
                         roughness = glm::mix(0.24F, 0.31F, stroma);
@@ -4491,6 +4938,27 @@ std::vector<BakedPbrTextureSet> bake_character_textures(
                         } else {
                             col = glm::vec3(0.38F, 0.13F, 0.13F);
                             roughness = 0.34F;
+                        }
+                    } else if (low) {
+                        col = base_skin_lin;
+                        roughness = std::clamp(pkg.body.skin_roughness + .06F, .26F, .92F);
+                        if (is_head && !simple_skin.empty() && u >= .75F && v >= .25F && v < .75F) {
+                            const float tile = pkg.body.gender == CharacterGender::male ? .5F : 0.F;
+                            const float tu = tile + u - .75F, tv = (v - .25F) * 2.F;
+                            const auto pigment = sample_rgba_buffer_bilinear(simple_skin, 512, tu, tv, 256);
+                            const auto response = sample_rgba_buffer_bilinear(simple_skin, 512, tu + .25F, tv, 256);
+                            col *= glm::vec3(pigment) * (255.F / 128.F);
+                            col *= glm::mix(glm::vec3(1), glm::vec3(1.12F,.53F,.56F),
+                                pigment.a * (.64F + .36F * pkg.body.lip_tint));
+                            nrm = glm::normalize(glm::vec3(glm::vec2(response)*2.F - 1.F, 1.F));
+                            roughness -= (response.b - .5F) * .38F + pigment.a * .10F;
+                            ao = 1.F - response.a * .30F;
+                            col *= 1.F - response.a * pkg.body.age_wear * .32F;
+                            roughness += pkg.body.age_wear * .035F;
+                            const float fleck = value_noise_2d(u*94.F, v*94.F, freckle_seed);
+                            col *= 1.F - pkg.body.freckles * .26F * smoothstep_f(fleck,.66F,.80F);
+                        } else if (reg == TemplateRegion::hand || reg == TemplateRegion::foot) {
+                            col *= glm::vec3(1.025F,.97F,.95F);
                         }
                     } else {
                         // Worley cellular micro-pores + fine dermal micro-grain
@@ -4622,16 +5090,31 @@ std::vector<BakedPbrTextureSet> bake_character_textures(
                                     tpl->complexion_rgba, 1024U, tile_u + 0.5F, tile_v);
                                 const glm::vec3 gain = glm::vec3(pigment) * (255.0F / 128.0F);
                                 const glm::vec3 surface = glm::vec3(response) * (255.0F / 128.0F) - 1.0F;
-                                col *= gain;
+                                if (portrait) {
+                                    const bool mature = pkg.body.base_model == CharacterBaseModel::ellis;
+                                    const auto identity = sample_rgba_buffer_bilinear(
+                                        portrait->pigment[static_cast<std::size_t>(pkg.body.gender)],
+                                        1024, tile_u + (mature ? 0.5F : 0.F), tile_v);
+                                    const auto relief = sample_rgba_buffer_bilinear(portrait->relief, 1024,
+                                        tile_u * 2.F, tile_v, 2048);
+                                    col *= glm::vec3(identity) * (255.F / 128.F);
+                                    // Keep the mobile vermilion distinguishable from the perioral skin.
+                                    col *= glm::mix(glm::vec3(1.F), glm::vec3(1.08F, .62F, .66F), pigment.a * .60F);
+                                    const float strength = (mature ? 0.95F : 0.60F) + pkg.body.age_wear * 0.28F;
+                                    nrm = glm::normalize(nrm + glm::vec3((glm::vec2(relief) * (255.F / 128.F) - 1.F) * strength, 0.F));
+                                    roughness += .07F - t_zone * .04F + (relief.b - .5F) * .60F;
+                                } else {
+                                    col *= gain;
+                                }
                                 col *= glm::mix(glm::vec3(1.0F), glm::vec3(1.06F, 0.70F, 0.72F), pigment.a * pkg.body.lip_tint);
-                                nrm = glm::normalize(nrm + glm::vec3(glm::vec2(surface) * 0.62F, 0.0F));
+                                nrm = glm::normalize(nrm + glm::vec3(glm::vec2(surface) * (portrait ? .18F : .62F), 0.0F));
                                 roughness = std::clamp(roughness - surface.b * 0.24F, 0.18F, 0.96F);
                                 roughness = glm::mix(roughness, 0.46F, pigment.a);
                                 roughness = glm::mix(roughness, 0.23F, response.a);
                             }
 
                             // Under-3D-groom soft follicular brow shadow & moist lash tearline
-                            if (mask.g > 0.01F) {
+                            if (!portrait && mask.g > 0.01F) {
                                 const glm::vec3 brow_col = glm::mix(
                                     base_skin_lin * 0.46F,
                                     hair_lin * 1.35F + glm::vec3(0.025F, 0.018F, 0.013F),
@@ -5323,12 +5806,35 @@ struct HumanPoseSpec {
     ArmTargetSpec arm_l{};
     ArmTargetSpec arm_r{};
     float blink = 0.0F;
+    glm::vec2 gaze_deg{};
     float smile = 0.0F;
     float jaw_open = 0.0F;
     float lip_upper_raise = 0.0F;
     float lip_round = 0.0F;
     float brow_lift = 0.0F;
 };
+
+bool has_portrait_rig(const CookedSkeletonAsset& skeleton) noexcept {
+    return skeleton.bones.size() >= character_high_bone_count &&
+        skeleton.bones[50].name == "Eyelid_Lower_L";
+}
+
+float jaw_open_angle(const CookedSkeletonAsset& skeleton, float opening) noexcept {
+    return opening * (has_portrait_rig(skeleton) ? 24.0F : 13.5F);
+}
+
+void add_portrait_expression(SkeletonPose& pose, float blink, float smile, float jaw, float look_up) noexcept {
+    for (std::size_t side = 0; side < 2; ++side) {
+        // The upper lid does most of the blink. Both lids travel on the globe,
+        // and the cheek pads lift the lower lid when the mouth corners rise.
+        const float upper = 33.F * blink - (1.F - blink) * look_up * 0.38F;
+        const float lower = -8.5F * blink - 4.F * smile - look_up * 0.12F;
+        pose.local[45 + side].rotation *= glm::angleAxis(glm::radians(upper), glm::vec3(1, 0, 0));
+        pose.local[50 + side].rotation *= glm::angleAxis(glm::radians(lower), glm::vec3(1, 0, 0));
+        pose.local[52 + side].translation += glm::vec3((side == 0 ? 1.F : -1.F) * smile * .0025F,
+            .006F * smile - .002F * jaw, .003F * smile);
+    }
+}
 
 void solve_human_pose(
     const CookedSkeletonAsset& skeleton,
@@ -5540,7 +6046,7 @@ void solve_human_pose(
     solve_arm(metrics.arm_r, spec.arm_r);
 
     out_pose.local[38U].rotation =
-        glm::angleAxis(glm::radians(spec.jaw_open * 13.5F), glm::vec3(1.0F, 0.0F, 0.0F));
+        glm::angleAxis(glm::radians(jaw_open_angle(skeleton, spec.jaw_open)), glm::vec3(1.0F, 0.0F, 0.0F));
     out_pose.local[39U].translation =
         skeleton.bones[39U].local_bind_translation +
         glm::vec3(0.0F, spec.lip_upper_raise * 0.006F, spec.lip_round * 0.008F);
@@ -5554,12 +6060,16 @@ void solve_human_pose(
         skeleton.bones[41U].local_bind_translation + glm::vec3(mc_x, mc_y, mc_z);
     out_pose.local[42U].translation =
         skeleton.bones[42U].local_bind_translation + glm::vec3(-mc_x, mc_y, mc_z);
-    out_pose.local[45U].translation =
-        skeleton.bones[45U].local_bind_translation +
-        glm::vec3(0.0F, -spec.blink * 0.015F, spec.blink * 0.002F);
-    out_pose.local[46U].translation =
-        skeleton.bones[46U].local_bind_translation +
-        glm::vec3(0.0F, -spec.blink * 0.015F, spec.blink * 0.002F);
+    for (std::size_t side = 0; side < 2; ++side) {
+        out_pose.local[43 + side].rotation = euler_yxz_deg({-spec.gaze_deg.y, spec.gaze_deg.x, 0});
+    }
+    if (has_portrait_rig(skeleton)) {
+        add_portrait_expression(out_pose, spec.blink, spec.smile, spec.jaw_open, spec.gaze_deg.y);
+    } else {
+        for (std::size_t side = 0; side < 2; ++side) {
+            out_pose.local[45 + side].translation += glm::vec3(0, -spec.blink * .015F, spec.blink * .002F);
+        }
+    }
     out_pose.local[47U].translation =
         skeleton.bones[47U].local_bind_translation + glm::vec3(0.0F, spec.brow_lift * 0.005F, 0.0F);
     out_pose.local[48U].translation =
@@ -5586,16 +6096,17 @@ template <typename EvalFn>
     clip.ticks_per_second = 30.0F;
     clip.looping = looping;
 
-    const std::size_t bone_n =
-        (std::min)(skeleton.bones.size(), static_cast<std::size_t>(character_total_bone_count));
+    const bool portrait = has_portrait_rig(skeleton);
+    const std::size_t bone_n = std::min<std::size_t>(skeleton.bones.size(),
+        portrait ? character_high_bone_count : character_total_bone_count);
     const std::uint32_t sample_intervals = (std::max)(
         2U,
         static_cast<std::uint32_t>(std::lround(duration_seconds * 30.0F)));
     const std::size_t sample_count = static_cast<std::size_t>(sample_intervals) + 1U;
 
-    std::array<BoneAnimationTrack, character_total_bone_count> bone_tracks{};
-    std::array<bool, character_total_bone_count> track_rot_enabled{};
-    std::array<bool, character_total_bone_count> track_trans_enabled{};
+    std::array<BoneAnimationTrack, character_high_bone_count> bone_tracks{};
+    std::array<bool, character_high_bone_count> track_rot_enabled{};
+    std::array<bool, character_high_bone_count> track_trans_enabled{};
 
     if (bone_n > 1U) {
         track_trans_enabled[1U] = true;
@@ -5604,8 +6115,17 @@ template <typename EvalFn>
         track_rot_enabled[b] = true;
     }
     if (include_blink && bone_n > 46U) {
-        track_trans_enabled[45U] = true;
-        track_trans_enabled[46U] = true;
+        track_rot_enabled[43] = track_rot_enabled[44] = true;
+        if (portrait) {
+            track_rot_enabled[45] = track_rot_enabled[46] = true;
+            track_rot_enabled[50] = track_rot_enabled[51] = true;
+        } else {
+            track_trans_enabled[45] = track_trans_enabled[46] = true;
+        }
+    }
+    if (portrait && (include_smile || include_speech || include_brows)) {
+        track_rot_enabled[50] = track_rot_enabled[51] = true;
+        track_trans_enabled[52] = track_trans_enabled[53] = true;
     }
     if ((include_smile || include_speech) && bone_n > 42U) {
         track_trans_enabled[41U] = true;
@@ -5721,24 +6241,35 @@ std::vector<AnimationClip> generate_character_animation_clips(
 
     // 1. idle (contrapposto weight shift, thoracic breathing, relaxed arms & progressive fingers, blink)
     {
+        const float duration = 2.F * pkg.acting.blink_interval_seconds;
         auto c = bake_human_clip(
-            "idle", 3.60F, true, skeleton, metrics, true, false, false, false,
-            [&](const float /*t*/, const float u) noexcept {
+            "idle", duration, true, skeleton, metrics, true, false, false, false,
+            [&](const float t, const float u) noexcept {
                 const float w = two_pi * u;
-                const float breath_phase = 0.5F - 0.5F * std::cos(w);
-                const float sway = std::sin(w);
-                const float blink_env = smoothstep01((u - 0.72F) / 0.028F) *
-                    (1.0F - smoothstep01((u - 0.76F) / 0.042F));
-
+                const float breath_phase = 0.5F - 0.5F * std::cos(2.F * w + .22F * std::sin(w));
+                const float sway = std::sin(w - .25F);
+                const auto glance = [&](float start, float hold, float lag) {
+                    const float local = t - duration * start - lag;
+                    return smoothstep01(local / (.075F + lag)) *
+                        (1.F - smoothstep01((local - hold) / (.14F + lag)));
+                };
+                const auto blink = [&](float start) {
+                    const float local = t - duration * start;
+                    return smoothstep01(local / .072F) * (1.F - smoothstep01((local - .082F) / .11F));
+                };
+                const float blink_env = std::max(blink(.31F), blink(.84F));
                 HumanPoseSpec s{};
                 s.breath = br * breath_phase;
                 s.pelvis_offset = {
-                    (-0.016F + 0.004F * sway) * metrics.leg_ratio,
+                    (-0.006F + 0.017F * sway) * metrics.leg_ratio,
                     (-0.015F + 0.002F * breath_phase) * metrics.leg_ratio,
                     0.0F};
                 s.pelvis_euler_deg = {1.5F, -2.5F + 1.0F * sway, -2.2F + 0.4F * sway};
                 s.spine_euler_deg = {-1.0F, 2.5F - 1.0F * sway, 2.0F - 0.3F * sway};
-                s.head_euler_deg = {-0.5F - 0.8F * s.breath, -0.4F * sway, 0.2F};
+                s.head_euler_deg = {-0.5F - 0.8F * s.breath,
+                    3.5F * glance(.20F, .85F, .18F) - 2.0F * glance(.72F, .64F, .16F), -0.5F * sway};
+                s.gaze_deg = {6.0F * glance(.20F, .85F, 0.F) - 4.5F * glance(.72F, .64F, 0.F),
+                    1.4F * glance(.72F, .64F, 0.F)};
                 s.tailcoat_pitch_deg = 2.0F + 1.0F * breath_phase;
                 s.foot_l = {metrics.stance_half_x * 1.12F, 0.0F, 0.045F * metrics.leg_len, 5.0F, 0.0F, 0.07F};
                 s.foot_r = {metrics.stance_half_x * 1.04F, 0.0F, -0.020F * metrics.leg_len, -5.0F, 0.0F, 0.06F};
@@ -5750,192 +6281,77 @@ std::vector<AnimationClip> generate_character_animation_clips(
         clips.push_back(std::move(c));
     }
 
-    // 2. walk (grounded 3-rocker feet, Law-of-Cosines swing flexion, Pelvis/Spine counter-torsion)
-    {
-        static constexpr std::array<std::pair<float, float>, 8U> walk_z_knots{{
-            {0.00F, 1.00F}, {0.12F, 0.72F}, {0.30F, 0.00F}, {0.45F, -0.62F},
-            {0.56F, -1.00F}, {0.72F, -0.15F}, {0.88F, 0.78F}, {1.00F, 1.00F},
-        }};
-        static constexpr std::array<std::pair<float, float>, 9U> walk_lift_knots{{
-            {0.00F, 0.000F}, {0.12F, 0.000F}, {0.30F, 0.000F}, {0.45F, 0.000F},
-            {0.55F, 0.014F}, {0.70F, 0.115F}, {0.86F, 0.052F}, {0.97F, 0.003F}, {1.00F, 0.000F},
-        }};
-        static constexpr std::array<std::pair<float, float>, 9U> walk_rocker_knots{{
-            {0.00F, -19.0F}, {0.09F, -2.0F}, {0.13F, 0.0F}, {0.38F, 0.0F},
-            {0.47F, 16.0F}, {0.57F, 35.0F}, {0.70F, -4.0F}, {0.88F, -14.0F}, {1.00F, -19.0F},
-        }};
-        static constexpr std::array<std::pair<float, float>, 6U> walk_pelvis_y_knots{{
-            {0.00F, -0.032F}, {0.20F, -0.046F}, {0.56F, -0.010F}, {0.78F, -0.016F},
-            {0.92F, -0.026F}, {1.00F, -0.032F},
-        }};
-
-        const float stride = 0.34F * metrics.leg_len * en;
-        const float step_x = metrics.stance_half_x * 0.94F;
-        auto c = bake_human_clip(
-            "walk", 1.00F, true, skeleton, metrics, false, false, false, false,
-            [&](const float /*t*/, const float u) noexcept {
-                const float u_r = std::fmod(u + 0.50F, 1.0F);
-                const float step_phase = std::fmod(u * 2.0F, 1.0F);
-                const float cos_u = std::cos(two_pi * u);
-                const float sin_u = std::sin(two_pi * u);
-                const float cos_2u = std::cos(2.0F * two_pi * u);
-
-                HumanPoseSpec s{};
-                s.breath = 0.25F * br;
-                s.pelvis_offset = {
-                    0.022F * metrics.leg_ratio * sin_u,
-                    eval_pchip_periodic(walk_pelvis_y_knots, step_phase) * metrics.leg_ratio,
-                    0.0F};
-                s.pelvis_euler_deg = {
-                    3.5F + 1.4F * cos_2u,
-                    -5.5F * en * cos_u,
-                    3.2F * sin_u};
-                s.spine_euler_deg = {
-                    4.0F + 1.2F * cos_2u,
-                    12.0F * en * cos_u,
-                    -2.2F * sin_u};
-                s.head_euler_deg = {
-                    -5.5F - 1.2F * cos_2u,
-                    -6.0F * en * cos_u,
-                    -0.8F * sin_u};
-                s.tailcoat_pitch_deg = 7.0F + 2.5F * cos_2u;
-
-                s.foot_l = {
-                    step_x,
-                    eval_pchip_periodic(walk_lift_knots, u) * metrics.leg_ratio,
-                    eval_pchip_periodic(walk_z_knots, u) * stride,
-                    3.5F,
-                    eval_pchip_periodic(walk_rocker_knots, u),
-                    0.05F};
-                s.foot_r = {
-                    step_x,
-                    eval_pchip_periodic(walk_lift_knots, u_r) * metrics.leg_ratio,
-                    eval_pchip_periodic(walk_z_knots, u_r) * stride,
-                    -3.5F,
-                    eval_pchip_periodic(walk_rocker_knots, u_r),
-                    0.05F};
-
-                const float arm_l_phase = -cos_u;
-                const float arm_r_phase = cos_u;
-                s.arm_l = {
-                    15.0F + 13.0F * arm_l_phase * arm_l_phase * sw,
-                    arm_l_phase * 78.0F * sw,
-                    26.0F + 14.0F * arm_l_phase * sw,
-                    10.0F + 6.0F * arm_l_phase,
-                    2.0F,
-                    0.0F,
-                    0.25F,
-                    0.20F,
-                    {0.20F, -0.12F, -0.97F}};
-                s.arm_r = {
-                    15.0F + 13.0F * arm_r_phase * arm_r_phase * sw,
-                    arm_r_phase * 78.0F * sw,
-                    26.0F + 14.0F * arm_r_phase * sw,
-                    10.0F + 6.0F * arm_r_phase,
-                    2.0F,
-                    0.0F,
-                    0.25F,
-                    0.20F,
-                    {0.20F, -0.12F, -0.97F}};
-                return s;
+    // A planted sole moves backwards in model space at exactly controller speed.
+    // The swing adds one stride back with zero velocity and acceleration at each end.
+    for (const bool run : {false, true}) {
+        const float speed = run ? pkg.acting.run_speed_mps : pkg.acting.walk_speed_mps;
+        const float reference = run ? 4.9F : 1.85F;
+        const float support = run ? .32F : .58F;
+        const float travel = metrics.leg_len * (run ? 1.06F : .88F) *
+            std::clamp(std::sqrt(speed / reference) * (0.8F + 0.2F * en), .55F, 1.18F);
+        const float duration = travel / (support * speed);
+        const float step_x = metrics.stance_half_x * (run ? .78F : .94F);
+        const auto foot = [&](float phase, float side) {
+            const float swing = std::clamp((phase - support) / (1.F - support), 0.F, 1.F);
+            const float advance = swing * swing * swing * (10.F + swing * (-15.F + 6.F * swing));
+            const float z = travel * .5F + speed * duration * (advance - phase);
+            // Recover the heel early, then extend the shin for a controlled landing.
+            const float arc = std::sin(glm::pi<float>() * swing);
+            const float lift = arc * arc * (1.45F - .9F * swing) * (run ? .29F : .115F) * metrics.leg_ratio;
+            const float landing = run ? -8.F : -17.F;
+            const float heel_up = run ? 34.F : 29.F;
+            const float rocker = landing * (1.F - smoothstep01(phase / (support * .22F))) +
+                heel_up * smoothstep01((phase - support * .65F) / (support * .35F)) *
+                    (1.F - smoothstep01(swing / .62F)) +
+                landing * smoothstep01((swing - .52F) / .48F);
+            return FootTargetSpec{step_x + arc * arc * .009F * metrics.leg_ratio, lift, z,
+                side * (run ? 2.F : 3.5F), rocker, .05F};
+        };
+        const auto arm = [&](float w) {
+            // Swing mostly in the sagittal plane. Elbow, wrist and fingers lag the humerus.
+            const float shoulder = std::cos(w - .09F);
+            const float elbow = std::cos(w - .47F);
+            const float hand = std::cos(w - .72F);
+            const float forward = glm::radians((run ? -4.F : -3.F) + (run ? 34.F : 22.F) * shoulder * sw);
+            const float outward = glm::radians((run ? 11.F : 8.F) - 2.F * shoulder);
+            ArmTargetSpec arm_pose{};
+            arm_pose.elevation_deg = glm::degrees(std::acos(std::clamp(std::cos(forward) * std::cos(outward), -1.F, 1.F)));
+            arm_pose.azimuth_deg = glm::degrees(std::atan2(std::sin(forward), std::sin(outward) * std::cos(forward)));
+            arm_pose.elbow_flex_deg = (run ? 77.F : 22.F) + (run ? 18.F : 11.F) * elbow * sw;
+            arm_pose.pronation_deg = (run ? 15.F : 10.F) + 5.F * hand;
+            arm_pose.wrist_pitch_deg = 3.F + (run ? 6.F : 4.F) * hand;
+            arm_pose.wrist_ulnar_deg = 2.F * std::sin(w - .5F);
+            arm_pose.finger_curl = (run ? .58F : .23F) + .048F * hand;
+            arm_pose.finger_spread = run ? .13F : .24F;
+            return arm_pose;
+        };
+        auto clip = bake_human_clip(run ? "run" : "walk", duration, true, skeleton, metrics,
+            false, false, false, false, [&](float, float u) {
+                const float w = two_pi * u;
+                const float load = std::cos(2.F * w - (run ? 1.45F : 1.10F));
+                const float transfer = std::sin(w - .10F);
+                HumanPoseSpec pose{};
+                pose.foot_l = foot(u, 1.F);
+                pose.foot_r = foot(std::fmod(u + .5F, 1.F), -1.F);
+                pose.pelvis_offset = glm::vec3((run ? .016F : .025F) * transfer,
+                    (run ? -.058F : -.040F) - (run ? .034F : .022F) * load, -.008F * load) * metrics.leg_ratio;
+                const float yaw = (run ? 8.F : 6.F) * en * std::cos(w);
+                pose.pelvis_euler_deg = {(run ? 7.F : 2.5F) + load, -yaw, 3.F * transfer};
+                pose.spine_euler_deg = {(run ? 9.F : 2.5F) + 1.4F * std::cos(2.F * w - .65F),
+                    (run ? 16.F : 11.F) * en * std::cos(w - .16F), -2.5F * std::sin(w - .18F)};
+                pose.head_euler_deg = {-(run ? 13.F : 4.F) - 1.4F * load,
+                    -.76F * (pose.pelvis_euler_deg.y + pose.spine_euler_deg.y), -.7F * transfer};
+                pose.breath = (run ? .38F : .20F) * br;
+                pose.tailcoat_pitch_deg = (run ? 17.F : 6.F) + 3.F * load;
+                pose.arm_l = arm(w + glm::pi<float>());
+                pose.arm_r = arm(w);
+                return pose;
             });
-        c.events.push_back({0.10F, AnimationEventKind::footstep, "footstep", "left", 1.0F});
-        c.events.push_back({0.60F, AnimationEventKind::footstep, "footstep", "right", 1.0F});
-        clips.push_back(std::move(c));
-    }
-
-    // 3. run (forward athletic lean, brief double-float flight phase, high heel kick, compact arm pump)
-    {
-        static constexpr std::array<std::pair<float, float>, 8U> run_z_knots{{
-            {0.00F, 0.96F}, {0.14F, 0.05F}, {0.29F, -1.00F}, {0.42F, -0.78F},
-            {0.62F, -0.25F}, {0.78F, 0.65F}, {0.92F, 1.00F}, {1.00F, 0.96F},
-        }};
-        static constexpr std::array<std::pair<float, float>, 9U> run_lift_knots{{
-            {0.00F, 0.000F}, {0.06F, 0.000F}, {0.22F, 0.000F}, {0.32F, 0.045F},
-            {0.46F, 0.210F}, {0.64F, 0.320F}, {0.82F, 0.140F}, {0.95F, 0.018F}, {1.00F, 0.000F},
-        }};
-        static constexpr std::array<std::pair<float, float>, 9U> run_rocker_knots{{
-            {0.00F, -10.0F}, {0.07F, 0.0F}, {0.21F, 0.0F}, {0.30F, 36.0F},
-            {0.44F, 22.0F}, {0.64F, -5.0F}, {0.82F, -14.0F}, {0.95F, -12.0F}, {1.00F, -10.0F},
-        }};
-        static constexpr std::array<std::pair<float, float>, 6U> run_pelvis_y_knots{{
-            {0.00F, -0.048F}, {0.26F, -0.076F}, {0.54F, -0.022F}, {0.78F, 0.022F},
-            {0.92F, -0.028F}, {1.00F, -0.048F},
-        }};
-
-        const float stride = 0.45F * metrics.leg_len * en;
-        const float step_x = metrics.stance_half_x * 0.78F;
-        auto c = bake_human_clip(
-            "run", 0.68F, true, skeleton, metrics, false, false, false, false,
-            [&](const float /*t*/, const float u) noexcept {
-                const float u_r = std::fmod(u + 0.50F, 1.0F);
-                const float step_phase = std::fmod(u * 2.0F, 1.0F);
-                const float cos_u = std::cos(two_pi * u);
-                const float sin_u = std::sin(two_pi * u);
-                const float cos_2u = std::cos(2.0F * two_pi * u);
-
-                HumanPoseSpec s{};
-                s.breath = 0.40F * br;
-                s.pelvis_offset = {
-                    0.015F * metrics.leg_ratio * sin_u,
-                    eval_pchip_periodic(run_pelvis_y_knots, step_phase) * metrics.leg_ratio,
-                    0.0F};
-                s.pelvis_euler_deg = {
-                    7.0F + 2.0F * cos_2u,
-                    -7.5F * en * cos_u,
-                    3.5F * sin_u};
-                s.spine_euler_deg = {
-                    14.5F + 1.8F * cos_2u,
-                    16.5F * en * cos_u,
-                    -2.5F * sin_u};
-                s.head_euler_deg = {
-                    -16.5F - 2.0F * cos_2u,
-                    -8.0F * en * cos_u,
-                    -1.0F * sin_u};
-                s.tailcoat_pitch_deg = 22.0F + 4.0F * cos_2u;
-
-                s.foot_l = {
-                    step_x,
-                    eval_pchip_periodic(run_lift_knots, u) * metrics.leg_ratio,
-                    eval_pchip_periodic(run_z_knots, u) * stride,
-                    2.0F,
-                    eval_pchip_periodic(run_rocker_knots, u),
-                    0.05F};
-                s.foot_r = {
-                    step_x,
-                    eval_pchip_periodic(run_lift_knots, u_r) * metrics.leg_ratio,
-                    eval_pchip_periodic(run_z_knots, u_r) * stride,
-                    -2.0F,
-                    eval_pchip_periodic(run_rocker_knots, u_r),
-                    0.05F};
-
-                const float arm_l_phase = -cos_u;
-                const float arm_r_phase = cos_u;
-                s.arm_l = {
-                    24.0F + 22.0F * arm_l_phase * arm_l_phase * sw,
-                    arm_l_phase * (arm_l_phase >= 0.0F ? 102.0F : 74.0F) * sw,
-                    86.0F + 14.0F * arm_l_phase,
-                    16.0F,
-                    4.0F,
-                    0.0F,
-                    0.76F,
-                    0.10F,
-                    {0.25F, -0.14F, -0.96F}};
-                s.arm_r = {
-                    24.0F + 22.0F * arm_r_phase * arm_r_phase * sw,
-                    arm_r_phase * (arm_r_phase >= 0.0F ? 102.0F : 74.0F) * sw,
-                    86.0F + 14.0F * arm_r_phase,
-                    16.0F,
-                    4.0F,
-                    0.0F,
-                    0.76F,
-                    0.10F,
-                    {0.25F, -0.14F, -0.96F}};
-                return s;
-            });
-        c.events.push_back({0.06F, AnimationEventKind::footstep, "footstep", "left", 1.25F});
-        c.events.push_back({0.40F, AnimationEventKind::footstep, "footstep", "right", 1.25F});
-        clips.push_back(std::move(c));
+        for (const auto side : {0U, 1U}) {
+            clip.events.push_back({duration * (.023F + .5F * static_cast<float>(side)),
+                AnimationEventKind::footstep, "footstep", side == 0 ? "left" : "right", run ? 1.25F : 1.F});
+        }
+        clips.push_back(std::move(clip));
     }
 
     // 4. stop (braking forward plant -> shock absorb -> upright settle)
@@ -6460,7 +6876,7 @@ SynthesizedSpeechClip synthesize_dialogue_speech(
         if (jaw_idx >= 0) {
             t_jaw.rotations.push_back(QuatKey{
                 .time = vk.time_seconds,
-                .value = glm::quat(glm::radians(glm::vec3(vk.jaw_open * 13.5F, 0.0F, 0.0F))),
+                .value = glm::quat(glm::radians(glm::vec3(jaw_open_angle(skeleton, vk.jaw_open), 0.0F, 0.0F))),
             });
         }
         const float round_or_pucker = (std::max)(vk.lip_round, vk.lip_pucker);
@@ -6581,7 +6997,7 @@ void apply_facial_preview_pose(
     const float brow = std::clamp(facial.brow_raise, 0.0F, 1.0F);
     const float blink = std::clamp(facial.eye_blink, 0.0F, 1.0F);
 
-    add_rot("Jaw", {jaw * 13.5F, 0.0F, 0.0F});
+    add_rot("Jaw", {jaw_open_angle(skeleton, jaw), 0.0F, 0.0F});
     add_trans("Lip_Upper", {0.0F, facial.upper_lip_raise * 0.006F, facial.lip_round * 0.008F});
     add_trans("Lip_Lower", {0.0F, -jaw * 0.0025F, facial.lip_round * 0.008F});
 
@@ -6593,8 +7009,12 @@ void apply_facial_preview_pose(
     add_rot("Eye_L", {facial.eye_look.y * -14.0F, facial.eye_look.x * 20.0F, 0.0F});
     add_rot("Eye_R", {facial.eye_look.y * -14.0F, facial.eye_look.x * 20.0F, 0.0F});
 
-    add_trans("Eyelid_Upper_L", {0.0F, -blink * 0.015F + brow * 0.003F, blink * 0.002F});
-    add_trans("Eyelid_Upper_R", {0.0F, -blink * 0.015F + brow * 0.003F, blink * 0.002F});
+    if (has_portrait_rig(skeleton)) {
+        add_portrait_expression(in_out_pose, blink, smile, jaw, facial.eye_look.y * 14.F);
+    } else {
+        add_trans("Eyelid_Upper_L", {0.0F, -blink * 0.015F + brow * 0.003F, blink * 0.002F});
+        add_trans("Eyelid_Upper_R", {0.0F, -blink * 0.015F + brow * 0.003F, blink * 0.002F});
+    }
     add_trans("Brow_L", {0.0F, brow * 0.008F - frown * 0.006F, 0.0F});
     add_trans("Brow_R", {0.0F, brow * 0.008F - frown * 0.006F, 0.0F});
     add_trans("Brow_Center", {0.0F, brow * 0.005F - frown * 0.007F, 0.0F});
@@ -6827,6 +7247,27 @@ static bool cook_character_package(
     out_report = CharacterCookReport{};
     CharacterPackage pkg = input_pkg;
     sanitize_character_package(pkg);
+    if (pkg.body.base_model != CharacterBaseModel::classic || pkg.body.detail_tier == CharacterDetailTier::high) {
+        const auto* tpl = get_human_base_template(pkg.body.gender);
+        if (!tpl || tpl->base_shapes.front().empty()) {
+            error = "The selected base requires the Character Studio .vcrshapes library.";
+            return false;
+        }
+        if (pkg.body.detail_tier == CharacterDetailTier::high) {
+            const auto& maps = portrait_materials();
+            if (tpl->portrait_fit.empty() || tpl->portrait_skin.empty() || maps.relief.empty() ||
+                maps.mouth.vertices.empty() || maps.oral_color.empty() ||
+                tpl->vertex_count <= std::max<std::size_t>(15111, maps.mouth.largest_anchor) ||
+                maps.pigment[static_cast<std::size_t>(pkg.body.gender)].empty() || tpl->complexion_rgba.empty()) {
+                error = "High detail requires the matching portrait fit, skin weights and face texture maps.";
+                return false;
+            }
+        }
+    }
+    if (pkg.body.detail_tier == CharacterDetailTier::low && low_complexion().empty()) {
+        error = "Low detail requires the low_complexion texture.";
+        return false;
+    }
     const std::string& slug = pkg.identity.slug;
     CharacterCookReport report;
     report.character_slug = slug;
@@ -6849,7 +7290,7 @@ static bool cook_character_package(
     }
     ++report.cooked_file_count;
 
-    // 1. Build 50-bone skeleton + mesh + textures
+    // 1. Build the selected skeleton, mesh and material maps.
     CharacterMeshBuildResult mesh = build_character_mesh(pkg);
     if (mesh.vertices.empty() || mesh.indices.empty() || mesh.submeshes.empty()) {
         error = "Procedural character mesh produced zero geometry.";
@@ -6938,7 +7379,7 @@ static bool cook_character_package(
         const bool is_outfit_slot =
             (slot == "outfit_primary" || slot == "outfit_secondary");
         const bool texture_driven_pbr =
-            (slot == "skin" || slot == "eyes" || slot == "hair" || is_outfit_slot);
+            (slot == "skin" || slot == "eyes" || slot == "inner_mouth" || slot == "hair" || is_outfit_slot);
         Json pbr_json{
             {"base_color", {1.0F, 1.0F, 1.0F, sub.material.base_color.a}},
             {"metallic", texture_driven_pbr ? 1.0F : sub.material.metallic},
@@ -6962,7 +7403,7 @@ static bool cook_character_package(
                  {"metallic_roughness", mr_tex_rel},
              }},
         };
-        if (slot == "skin" || slot == "hair" || is_outfit_slot) {
+        if (slot == "skin" || slot == "inner_mouth" || slot == "hair" || is_outfit_slot) {
             mat_json["occlusion_in_metallic_roughness"] = true;
         }
         if (slot == "hair" || is_outfit_slot) {
@@ -7062,13 +7503,15 @@ static bool cook_character_package(
     const glm::vec3 b_extents = glm::max(
         0.5F * (mesh.bounds_max - mesh.bounds_min), glm::vec3(0.05F));
     const std::string asset_json_rel = slug + ".vcrasset.json";
-    const Json model_json{
+    Json model_json{
         {"schema", "vcr.asset"},
         {"version", 1U},
         {"kind", "model"},
         {"name", slug},
         {"source", source_rel},
         {"source_format", "vcrchar"},
+        {"base_model", to_token(pkg.body.base_model)},
+        {"detail_tier", to_token(pkg.body.detail_tier)},
         {"skinned_lods", true},
         {"detail_aa", "coverage"},
         {"mesh", mesh_rel},
@@ -7107,6 +7550,10 @@ static bool cook_character_package(
          }},
         {"coordinate_space", "rigged_root_space"},
     };
+    if (pkg.body.detail_tier == CharacterDetailTier::high) {
+        model_json["attribution"] = "Facial form, relief and portrait mapping adapted from Infinite, 3D Head Scan by Lee Perry-Smith, "
+            "https://www.triplegangers.com/ (CC BY 3.0, https://creativecommons.org/licenses/by/3.0/).";
+    }
     if (!write_text_file_atomic(
             (staging_dir / asset_json_rel).make_preferred(), model_json.dump(2) + "\n", error)) {
         return false;
@@ -7308,7 +7755,6 @@ bool cook_character_preview(const CharacterPackage& package,
     const std::filesystem::path& preview_directory, CharacterCookReport& report,
     CharacterPreviewGeometry& geometry, std::string& error) {
     CharacterCookOptions options;
-    options.texture_resolution = character_default_texture_size;
     options.bake_voice_lines = false;
     options.generate_prefabs = false;
     options.generate_localization = false;
@@ -7330,7 +7776,9 @@ bool verify_cooked_character_outputs(
     }
     if (model_res.value().skeleton.bones.size() != report.bone_count ||
         (report.bone_count != character_total_bone_count &&
-         report.bone_count != character_total_bone_count + character_hair_bones.size())) {
+         report.bone_count != character_total_bone_count + character_hair_bones.size() &&
+         report.bone_count != character_high_bone_count &&
+         report.bone_count != character_high_bone_count + character_hair_bones.size())) {
         error = "Unexpected character skeleton size: " +
             std::to_string(model_res.value().skeleton.bones.size());
         return false;
@@ -7350,11 +7798,7 @@ bool verify_cooked_character_outputs(
                 continue;
             }
             const std::filesystem::path rel =
-                std::filesystem::relative(entry.path(), asset_root, tex_ec);
-            if (tex_ec) {
-                error = "Failed to compute relative texture path.";
-                return false;
-            }
+                entry.path().lexically_relative(asset_root);
             const auto tex_res = load_cooked_texture_asset(asset_root, rel);
             if (!tex_res) {
                 error = "Texture verification failed (" + rel.generic_string() + "): " +
