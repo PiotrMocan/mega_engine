@@ -17,7 +17,8 @@ void Swapchain::initialize(
     VulkanContext& context,
     SDL_Window* window,
     const VkPresentModeKHR preferred_mode,
-    const bool enable_screenshot_capture) {
+    const bool enable_screenshot_capture, const std::uint32_t offscreen_frame_count) {
+    offscreen_frame_count_ = offscreen_frame_count;
     context_ = &context;
     window_ = window;
     screenshot_enabled_ = enable_screenshot_capture;
@@ -47,6 +48,7 @@ void Swapchain::shutdown() noexcept {
 }
 
 bool Swapchain::create(const VkPresentModeKHR preferred_mode) {
+    if (is_offscreen()) return create_offscreen();
     VkSurfaceCapabilitiesKHR capabilities{};
     VK_CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
         context_->physical_device(),
@@ -154,6 +156,42 @@ bool Swapchain::create(const VkPresentModeKHR preferred_mode) {
     VK_CHECK(vkGetSwapchainImagesKHR(
         context_->device(), swapchain_, &actual_image_count, images_.data()));
 
+    create_views_and_depth(actual_image_count);
+    return true;
+}
+
+bool Swapchain::create_offscreen() {
+    int width{}, height{};
+    if (!SDL_GetWindowSizeInPixels(window_, &width, &height) || width <= 0 || height <= 0) return false;
+    destroy_resources(VK_NULL_HANDLE);
+    extent_ = {static_cast<unsigned>(width), static_cast<unsigned>(height)};
+    color_format_ = VK_FORMAT_B8G8R8A8_SRGB;
+    color_space_ = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    depth_format_ = choose_depth_format();
+    VkFormatProperties props{};
+    vkGetPhysicalDeviceFormatProperties(context_->physical_device(), color_format_, &props);
+    constexpr VkFormatFeatureFlags required = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+    if ((props.optimalTilingFeatures & required) != required)
+        fatal("Offscreen capture requires a renderable sRGB color target with transfer-source support.");
+    screenshot_supported_ = screenshot_enabled_;
+    present_mode_ = VK_PRESENT_MODE_MAX_ENUM_KHR; // Diagnostic only. Never passed to presentation APIs.
+    images_.resize(offscreen_frame_count_);
+    offscreen_allocations_.resize(offscreen_frame_count_);
+    const VkImageCreateInfo info{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = color_format_,
+        .extent = {extent_.width, extent_.height, 1}, .mipLevels = 1, .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    const VmaAllocationCreateInfo alloc{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    for (unsigned i = 0; i < offscreen_frame_count_; ++i)
+        VK_CHECK(vmaCreateImage(context_->allocator(), &info, &alloc, &images_[i], &offscreen_allocations_[i], nullptr));
+    create_views_and_depth(offscreen_frame_count_);
+    return true;
+}
+
+void Swapchain::create_views_and_depth(const std::uint32_t actual_image_count) {
     image_views_.resize(actual_image_count);
     depth_targets_.resize(actual_image_count);
     for (std::uint32_t index = 0; index < actual_image_count; ++index) {
@@ -227,7 +265,6 @@ bool Swapchain::create(const VkPresentModeKHR preferred_mode) {
               << ", screenshot "
               << (screenshot_supported_ ? "yes" : "no")
               << '\n' << std::flush;
-    return true;
 }
 
 void Swapchain::destroy_resources(const VkSwapchainKHR swapchain) noexcept {
@@ -245,6 +282,10 @@ void Swapchain::destroy_resources(const VkSwapchainKHR swapchain) noexcept {
         vkDestroyImageView(context_->device(), view, nullptr);
     }
     image_views_.clear();
+    for (std::size_t i = 0; i < offscreen_allocations_.size(); ++i)
+        if (offscreen_allocations_[i])
+            vmaDestroyImage(context_->allocator(), images_[i], offscreen_allocations_[i]);
+    offscreen_allocations_.clear();
     images_.clear();
     if (swapchain != VK_NULL_HANDLE) {
         vkDestroySwapchainKHR(context_->device(), swapchain, nullptr);
@@ -273,6 +314,7 @@ VkSurfaceFormatKHR Swapchain::choose_surface_format(
 
 VkPresentModeKHR Swapchain::choose_present_mode(
     const VkPresentModeKHR preferred) const {
+    if (is_offscreen()) return VK_PRESENT_MODE_MAX_ENUM_KHR;
     if (std::ranges::find(available_present_modes_, preferred) !=
         available_present_modes_.end()) {
         return preferred;
@@ -331,6 +373,7 @@ const char* Swapchain::present_mode_name(const VkPresentModeKHR mode) {
     case VK_PRESENT_MODE_MAILBOX_KHR: return "MAILBOX";
     case VK_PRESENT_MODE_FIFO_KHR: return "FIFO";
     case VK_PRESENT_MODE_FIFO_RELAXED_KHR: return "FIFO_RELAXED";
+    case VK_PRESENT_MODE_MAX_ENUM_KHR: return "OFFSCREEN";
     default: return "OTHER";
     }
 }

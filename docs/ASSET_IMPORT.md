@@ -83,6 +83,8 @@ Material Editor открывает `*.vcrmaterial.json` из окна `Assets`. 
 - perceptual roughness;
 - ambient occlusion.
 
+Поле `Shoe contact sound` хранит путь от `assets/` к WAV, OGG, FLAC или `*.vcraudio.json` в необязательном свойстве `shoe_contact_sound`. Игра может получить его вызовом `CollisionWorld::shoe_contact_sound(hit)` после контакта. Коллайдер `triangle_mesh` различает материалы даже внутри одной модели. Пустой слот позволяет игре выбрать свой звук по умолчанию.
+
 Ссылки на импортированные texture assets сохраняются в material JSON. Save
 пишет complete temporary file и только затем заменяет material asset; Revert
 возвращает последнюю сохранённую версию.
@@ -115,3 +117,9 @@ frames in flight. Metallic/roughness/AO texture slots пока использу�
 Imported models, cubes и terrain участвуют в shadow caster pass. Карта тени
 переиспользуется, пока transforms/состав сцены/настройки не изменились.
 Подробности LOD, visibility и стоимости dynamic shadows: [runtime renderer](ENGINE_EVOLUTION.md).
+
+## Материалы воды и приливной полосы
+
+Для песка установите в корне `.vcrmaterial.json` поле `"tidal_surface":"sand"`. Высота поверхности относительно океана определяет влажность, шероховатость и силу микрорельефа. Материал `"tidal_surface":"swash"` с `"alpha_mode":"blend"` рисует прибой на отдельной узкой сетке береговой линии. Передайте высоту дна в метрах через U каждого узла сетки. Геометрию подводной части ленты нужно расположить у поверхности океана.
+
+Для движущегося ручья задайте `"stream_water":true` и `"alpha_mode":"blend"`. Направьте касательную сетки вниз по течению и задайте реальный профиль порогов геометрией. Линейная карта в слоте `metallic_roughness` передаёт оптическое пропускание по глубине (R), силу турбулентности у камней (G) и покрытие на стыке с морем (B). Анимация использует время сцены и не требует океанского узла.

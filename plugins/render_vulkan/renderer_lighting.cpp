@@ -60,6 +60,10 @@ bool VulkanRenderer::set_lighting_settings(LightingSettings settings) noexcept {
         lighting_shadow_initialized_ = false;
         invalidate_temporal_history();
     }
+    if (settings.sun_tint != lighting_settings_.sun_tint || settings.sky_tint != lighting_settings_.sky_tint) {
+        invalidate_temporal_history();
+        exposure_reset_pending_ = true;
+    }
     if (settings.dynamic != lighting_settings_.dynamic) {
         exposure_reset_pending_ = true;
     }
@@ -687,9 +691,12 @@ void VulkanRenderer::prepare_lighting(FrameContext &frame, const glm::mat4 &view
     frame.lighting_needs_static_reset = true;
     const auto sun = evaluate_sun(lighting_settings_.hour);
     u.sun_direction_intensity = sun.direction_intensity;
-    u.sun_color = sun.color;
-    u.sky_zenith = sun.sky_zenith;
-    u.sky_horizon = sun.sky_horizon;
+    const auto& key = lighting_settings_.sun_tint;
+    const auto& sky = lighting_settings_.sky_tint;
+    const glm::vec4 sky_tint{sky[0], sky[1], sky[2], 1.0F};
+    u.sun_color = sun.color * glm::vec4(key[0], key[1], key[2], 1.0F);
+    u.sky_zenith = sun.sky_zenith * sky_tint;
+    u.sky_horizon = sun.sky_horizon * sky_tint;
     u.sky_zenith.w = lighting_settings_.sky_intensity;
     if (authored_scene_enabled_ && !editor_sun_visible_)
         u.sun_direction_intensity.w = 0;

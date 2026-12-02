@@ -2,6 +2,12 @@
 #extension GL_GOOGLE_include_directive : require
 #include "particle_common.glsl"
 layout(set = 0, binding = 18) uniform sampler2D sceneDepth;
+#define LIGHTING_SET 0
+#define LIGHTING_BINDING 19
+#include "lighting_common.glsl"
+layout(set=0,binding=4) uniform sampler2DShadow sunAtlas;
+#include "medium_shadow.glsl"
+layout(location = 2) flat in vec3 worldCenter;
 layout(location = 0) in vec2 uv;
 layout(location = 1) flat in vec2 life;
 layout(location = 0) out vec4 color;
@@ -34,6 +40,14 @@ void main() {
             tint.rgb *= 0.85 + 0.15 * lobes;
         }
         coverage *= smoothstep(0.0, 0.1, t) * (1.0 - smoothstep(0.35, 1.0, t));
+    }
+    if (fx.projection.w > .5) {
+        vec3 eyePoint = (lighting.cameraView * vec4(worldCenter,1)).xyz;
+        vec3 light = mat3(lighting.cameraView) * lighting.sunDirectionIntensity.xyz;
+        float forward = max(dot(eyePoint,light) / max(length(eyePoint),.001),0.0);
+        float visibility = -eyePoint.z < lighting.shadowSplits.w ? sunlightInMedium(worldCenter,-eyePoint.z) : 1.0;
+        float sun = clamp(lighting.sunDirectionIntensity.w,0.0,2.0);
+        tint.rgb *= .075 + sun * visibility * (.35 + .92 * forward*forward*forward);
     }
     float alpha = tint.a * coverage;
     color = vec4(tint.rgb * alpha, additive() ? 0.0 : alpha);

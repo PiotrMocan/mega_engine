@@ -51,8 +51,14 @@ struct LightingSettings {
     ShadowDepthFormat shadow_depth = ShadowDepthFormat::automatic;
     // Multiplier for sky illumination; the visible sky remains unchanged.
     float sky_intensity = 1.0F;
+    std::array<float, 3> sun_tint{1.0F, 1.0F, 1.0F};
+    std::array<float, 3> sky_tint{1.0F, 1.0F, 1.0F};
 };
 [[nodiscard]] inline bool valid_lighting_settings(const LightingSettings &s) noexcept {
+    for (std::size_t i = 0; i < s.sun_tint.size(); ++i) {
+        const auto valid = [](float v) { return std::isfinite(v) && v >= 0 && v <= 4; };
+        if (!valid(s.sun_tint[i]) || !valid(s.sky_tint[i])) return false;
+    }
     return (!s.voxel_gi || s.dynamic) &&
            std::isfinite(s.sky_intensity) && s.sky_intensity >= 0 && s.sky_intensity <= 64 &&
            std::isfinite(s.hour) && std::isfinite(s.day_seconds) &&

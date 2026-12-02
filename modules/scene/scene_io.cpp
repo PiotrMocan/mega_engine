@@ -154,6 +154,8 @@ template <typename T>
         if (!source.contains("voxel_gi")) s.voxel_gi = false;
         if (!source.contains("cycle")) s.cycle = false;
     }
+    if ((source.contains("sun_tint") && !read_float_array(source["sun_tint"], s.sun_tint)) ||
+        (source.contains("sky_tint") && !read_float_array(source["sky_tint"], s.sky_tint))) return false;
     return read_setting(source, "hour", s.hour, 0, 24) && s.hour < 24 &&
         read_setting(source, "day_seconds", s.day_seconds, 1, 864000) &&
         read_setting(source, "gi_extent", s.gi_extent, 16, 256) &&
@@ -169,6 +171,7 @@ template <typename T>
     return Json{{"dynamic", s.dynamic}, {"voxel_gi", s.voxel_gi}, {"cycle", s.cycle},
                 {"hour", s.hour}, {"day_seconds", s.day_seconds}, {"gi_extent", s.gi_extent},
                 {"gi_strength", s.gi_strength}, {"sky_intensity", s.sky_intensity},
+                {"sun_tint", s.sun_tint}, {"sky_tint", s.sky_tint},
                 {"triangle_budget", s.triangle_budget},
                 {"gi_update_hz", s.gi_update_hz}, {"shadow_resolution", s.shadow_resolution},
                 {"shadow_depth", to_token(s.shadow_depth)},
@@ -190,6 +193,7 @@ template <typename T>
         read_setting(source, "start_distance", settings.start_distance, 0.0, 100'000.0) &&
         read_setting(source, "maximum_distance", settings.maximum_distance, 0.0, 100'000.0) &&
         read_setting(source, "maximum_opacity", settings.maximum_opacity, 0.0, 1.0) &&
+        read_setting(source, "sun_scattering", settings.sun_scattering, 0.0, 8.0) &&
         valid_fog_settings(settings);
 }
 
@@ -203,6 +207,7 @@ template <typename T>
         {"start_distance", settings.start_distance},
         {"maximum_distance", settings.maximum_distance},
         {"maximum_opacity", settings.maximum_opacity},
+        {"sun_scattering", settings.sun_scattering},
     };
 }
 
@@ -217,6 +222,7 @@ template <typename T>
         read_setting(source, "wave_direction_degrees", settings.wave_direction_degrees, 0.0, 360.0) &&
         read_setting(source, "depth", settings.depth, 0.0, 1000.0) &&
         read_setting(source, "transparency", settings.transparency, 0.0, 1.0) &&
+        read_setting(source, "shore_reflections", settings.shore_reflections, 0.0, 1.0) &&
         valid_ocean_settings(settings);
 }
 
@@ -229,6 +235,7 @@ template <typename T>
         {"wave_direction_degrees", settings.wave_direction_degrees},
         {"depth", settings.depth},
         {"transparency", settings.transparency},
+        {"shore_reflections", settings.shore_reflections},
     };
 }
 
@@ -830,6 +837,7 @@ bool save_scene_file(
     }
 
     Json metadata{{"format", "vulkan_cube_scene"}, {"version", scene_file_version}};
+    if (!scene.diagnostic_hud) metadata["diagnostic_hud"] = false;
     if (scene.startup_camera) {
         // Deleting the selected camera restores the legacy start, never a reused slot.
         if (scene.valid(scene.startup_camera)) {
@@ -1776,6 +1784,10 @@ bool load_scene_file(
                 error = "Scene LOD fade pattern is invalid.";
                 return false;
             }
+        }
+        if (const auto flag = root.find("diagnostic_hud"); flag != root.end()) {
+            if (!flag->is_boolean()) { error = "Scene diagnostic_hud must be boolean."; return false; }
+            loaded.diagnostic_hud = flag->get<bool>();
         }
         if (root.contains("tone_mapper")) {
             if (!root["tone_mapper"].is_string()) {

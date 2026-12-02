@@ -1,64 +1,67 @@
 {
   "acting": {
     "arm_swing": 1.0,
-    "blink_interval_seconds": 3.4,
-    "default_brow_raise": 0.05,
+    "blink_interval_seconds": 3.4000000953674316,
+    "default_brow_raise": 0.05000000074505806,
     "default_frown": 0.0,
     "default_idle_clip": "idle",
-    "default_smile": 0.12,
+    "default_smile": 0.11999999731779099,
     "idle_breath_amplitude": 1.0,
-    "run_speed_mps": 4.8,
+    "motion_matching": false,
+    "run_speed_mps": 4.800000190734863,
     "stride_energy": 1.0,
     "temperament": "warm",
     "walk_speed_mps": 1.75
   },
   "body": {
-    "age_wear": 0.06,
+    "age_wear": 0.05999999865889549,
     "archetype": "human_athletic",
     "arm_length": 0.5,
-    "body_fat": 0.14,
+    "base_model": "classic",
+    "body_fat": 0.14000000059604645,
     "chest_depth": 0.5,
+    "detail_tier": "low",
     "face": {
-      "brow_ridge": 0.40,
-      "cheekbone_prominence": 0.62,
-      "chin_length": 0.46,
+      "brow_ridge": 0.4000000059604645,
+      "cheekbone_prominence": 0.6200000047683716,
+      "chin_length": 0.46000000834465027,
       "eye_color": [
-        0.22,
-        0.52,
-        0.38
+        0.2199999988079071,
+        0.5199999809265137,
+        0.3799999952316284
       ],
-      "eye_size": 0.52,
+      "eye_size": 0.5199999809265137,
       "eye_spacing": 0.5,
       "head_scale": 1.0,
-      "jaw_width": 0.44,
-      "lip_fullness": 0.56,
-      "mouth_width": 0.48,
-      "nose_length": 0.48,
-      "nose_width": 0.44
+      "jaw_width": 0.4399999976158142,
+      "lip_fullness": 0.5600000023841858,
+      "mouth_width": 0.47999998927116394,
+      "nose_length": 0.47999998927116394,
+      "nose_width": 0.4399999976158142
     },
-    "freckles": 0.10,
+    "freckles": 0.10000000149011612,
     "gender": "female",
-    "height_meters": 1.70,
-    "hip_width": 0.54,
-    "leg_length": 0.52,
-    "lip_tint": 0.54,
-    "musculature": 0.34,
-    "shoulder_width": 0.44,
+    "height_meters": 1.7000000476837158,
+    "hip_width": 0.5400000214576721,
+    "leg_length": 0.5199999809265137,
+    "lip_tint": 0.5400000214576721,
+    "musculature": 0.3400000035762787,
+    "shoulder_width": 0.4399999976158142,
     "skin_color": [
-      0.84,
-      0.66,
-      0.55
+      0.8399999737739563,
+      0.6600000262260437,
+      0.550000011920929
     ],
-    "skin_roughness": 0.52,
-    "skin_subsurface_strength": 0.82,
-    "waist_width": 0.42
+    "skin_roughness": 0.5199999809265137,
+    "skin_subsurface_strength": 0.8199999928474426,
+    "waist_width": 0.41999998688697815
   },
   "dialogue": {
     "dialogue_id": "lyra_vance_dialogue",
     "entry_node_id": "greeting",
     "nodes": [
       {
-        "brow_raise": 0.16,
+        "brow_raise": 0.1599999964237213,
         "choices": [
           {
             "closes_dialogue": false,
@@ -80,14 +83,14 @@
         "expression_clip": "talk",
         "frown": 0.0,
         "id": "greeting",
-        "smile": 0.18,
+        "smile": 0.18000000715255737,
         "speaker": "Lyra Vance",
         "text": "Lighting rig and subsurface sensors are aligned. Ready for full scan.",
         "text_ru": "Свет и подповерхностные датчики откалиброваны. Всё готово к полному сканированию.",
         "voice_clip_id": "greeting"
       },
       {
-        "brow_raise": 0.10,
+        "brow_raise": 0.10000000149011612,
         "choices": [
           {
             "closes_dialogue": true,
@@ -99,16 +102,16 @@
           }
         ],
         "expression_clip": "talk",
-        "frown": 0.04,
+        "frown": 0.03999999910593033,
         "id": "briefing",
-        "smile": 0.10,
+        "smile": 0.10000000149011612,
         "speaker": "Lyra Vance",
         "text": "Skin pore micro-detail, corneal reflection, and groom shading are all within target.",
         "text_ru": "Микрорельеф кожи, отражение роговицы и объёмные пряди волос в пределах нормы.",
         "voice_clip_id": "briefing"
       },
       {
-        "brow_raise": 0.14,
+        "brow_raise": 0.14000000059604645,
         "choices": [
           {
             "closes_dialogue": true,
@@ -122,7 +125,7 @@
         "expression_clip": "wave",
         "frown": 0.0,
         "id": "farewell",
-        "smile": 0.30,
+        "smile": 0.30000001192092896,
         "speaker": "Lyra Vance",
         "text": "See you on the next pass.",
         "text_ru": "До встречи на следующем проходе.",
@@ -142,32 +145,46 @@
   "sculpt_strokes": [],
   "version": 1,
   "voice": {
-    "breathiness": 0.16,
-    "cadence_variance": 0.40,
+    "breathiness": 0.1599999964237213,
+    "cadence_variance": 0.4000000059604645,
     "pitch_hz": 205.0,
     "speech_rate": 1.0,
-    "warmth": 0.65
+    "warmth": 0.6499999761581421
   },
   "wardrobe": {
     "accent_color": [
-      0.82,
-      0.64,
-      0.28
+      0.8199999928474426,
+      0.6399999856948853,
+      0.2800000011920929
     ],
     "bottom_style": "none",
-    "bottom_thickness": 0.012,
+    "bottom_thickness": 0.012000000104308128,
     "footwear_color": [
-      0.14,
-      0.12,
-      0.11
+      0.14000000059604645,
+      0.11999999731779099,
+      0.10999999940395355
     ],
     "footwear_style": "barefoot",
+    "hair_clumping": 0.3499999940395355,
     "hair_color": [
-      0.16,
-      0.10,
-      0.065
+      0.1599999964237213,
+      0.10000000149011612,
+      0.06499999761581421
     ],
-    "hair_style": "bob",
+    "hair_density": 1.0,
+    "hair_flyaways": 0.15000000596046448,
+    "hair_length": 1.0,
+    "hair_part": 0.25,
+    "hair_physics": false,
+    "hair_style": "bald",
+    "hair_tip_color": [
+      0.7400000095367432,
+      0.47999998927116394,
+      0.2800000011920929
+    ],
+    "hair_tip_dye": 0.0,
+    "hair_tip_start": 0.5,
+    "hair_width": 1.0,
     "has_beard": false,
     "has_belt": false,
     "has_cape": false,
@@ -175,20 +192,20 @@
     "has_pauldrons": false,
     "occlude_covered_body": true,
     "primary_color": [
-      0.18,
-      0.29,
-      0.42
+      0.18000000715255737,
+      0.28999999165534973,
+      0.41999998688697815
     ],
     "primary_material": "tactical_weave",
     "secondary_color": [
-      0.20,
-      0.19,
-      0.21
+      0.20000000298023224,
+      0.1899999976158142,
+      0.20999999344348907
     ],
     "secondary_material": "leather",
     "studio_underwear": true,
     "top_style": "none",
-    "top_thickness": 0.014,
+    "top_thickness": 0.014000000432133675,
     "wear_and_tear": 0.0
   }
 }

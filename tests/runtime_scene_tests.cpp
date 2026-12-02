@@ -443,6 +443,25 @@ int main() {
     expect(vcr::lod_projection({{0, 0, 0}, {1, 1, 1}}, vp, {1920, 1080}).nearest_depth == 0,
            "near crossing forces LOD0");
     expect(frustum.intersects({{0, 0, -5}, {1, 1, 1}}), "inside frustum");
+    {
+        vcr::ViewFrustum covered(vp);
+        expect(!covered.clip_to_opaque_quad({-1,-1,-5},{2,0,0},{0,2,0},vp,{}),
+               "an incomplete screen cover leaves the far plane intact");
+        expect(!covered.clip_to_opaque_quad({-20,-20,2},{40,0,0},{0,40,0},vp,{}),
+               "a panel behind the camera cannot occlude");
+        expect(!covered.clip_to_opaque_quad({-20,-20,-.001F},{40,0,0},{0,40,0},vp,{}),
+               "a panel clipped by the near plane cannot occlude");
+        expect(covered.clip_to_opaque_quad({-20,-20,-5},{40,0,0},{0,40,0},vp,{}),
+               "a solid panel across all viewport rays limits camera visibility");
+        expect(!covered.intersects({{0,0,-7},{9,9,.4F}}) && covered.intersects({{0,0,-5},{1,1,.2F}}) &&
+               covered.intersects({{0,0,-3},{.5F,.5F,.5F}}),
+               "discard only geometry entirely beyond the opaque panel");
+        expect(!covered.clip_to_opaque_quad({-40,-40,-10},{80,0,0},{0,80,0},vp,{}),
+               "a farther panel cannot reopen a closed frustum");
+        vcr::ViewFrustum underside(vp);
+        expect(underside.clip_to_opaque_quad({20,-20,-5},{-40,0,0},{0,40,0},vp,{}) &&
+               !underside.intersects({{0,0,-7},{1,1,.2F}}), "opposite panel winding works from below");
+    }
     expect(!frustum.intersects({{100, 0, -5}, {1, 1, 1}}), "outside side plane");
     expect(!frustum.intersects({{0, 0, 5}, {1, 1, 1}}), "behind camera");
     expect(!frustum.intersects({{0, 0, -102}, {.1F, .1F, .1F}}), "beyond reverse-Z far plane");
@@ -603,6 +622,53 @@ int main() {
         world_doc.build_world_nodes(wn_cached, scratch);
         expect(wn_cached[1].world_matrix[3][0] == 0.0F && wn_cached[1].world_matrix[3][2] == 4.0F,
                "build_world_nodes reflects reparent prior to build_render_view");
+    }
+    {
+        vcr::CookedModelAsset groom;
+        groom.skinned_lods = true;
+        groom.generate_lods = true;
+        groom.materials.emplace_back().factors.model = vcr::MaterialModel::strand_hair;
+        for (unsigned strand = 0; strand < 384; ++strand) {
+            const auto root = static_cast<unsigned>(groom.vertices.size());
+            for (unsigned j = 0; j <= 6; ++j) {
+                for (unsigned edge = 0; edge < 2; ++edge) {
+                    groom.vertices.push_back({.position = {float(strand) * .001F + float(edge) * .0002F,
+                                                          float(j) * .01F, 0.F},
+                                              .texcoord = {float(edge), float(j) / 6.F}});
+                    groom.skin_vertices.push_back({.joints = {static_cast<std::uint16_t>(strand % 17U)}});
+                }
+                if (j) {
+                    const auto edge = root + (j - 1U) * 2U;
+                    groom.indices.insert(groom.indices.end(), {edge, edge + 1U, edge + 2U, edge + 2U, edge + 1U, edge + 3U});
+                }
+            }
+        }
+        groom.submeshes.push_back({.index_count = groom.indices.size()});
+        const auto high_indices = groom.indices;
+        const auto high_vertices = groom.vertices;
+        vcr::prepare_model_lods(groom);
+        const auto& part = groom.submeshes.front();
+        expect(std::equal(high_indices.begin(), high_indices.end(), groom.indices.begin()) &&
+               part.lod_count[0] == high_indices.size(), "portrait keeps the authored ribbon geometry");
+        for (std::size_t i = 0; i < high_vertices.size(); ++i)
+            expect(high_vertices[i].position == groom.vertices[i].position, "LOD0 width stays unchanged");
+        expect(groom.skin_vertices.size() == groom.vertices.size(), "all coarse ribbon edges have skin weights");
+        for (unsigned lod = 1; lod < vcr::model_lod_count; ++lod) {
+            expect(part.lod_count[lod] && part.lod_count[lod] < part.lod_count[lod - 1] &&
+                   part.lod_error[lod] > part.lod_error[lod - 1], "graded strand reduction");
+            for (std::size_t i = part.lod_first[lod]; i < part.lod_first[lod] + part.lod_count[lod]; i += 6U) {
+                const auto left = groom.indices[i], right = groom.indices[i+1], tip = groom.indices[i+2];
+                const float x = (groom.vertices[left].position[0] + groom.vertices[right].position[0]) * .5F;
+                const auto strand = static_cast<unsigned>(std::lround((x - .0001F) * 1000.F));
+                expect(groom.skin_vertices[left].joints[0] == strand % 17U &&
+                       groom.skin_vertices[right] == groom.skin_vertices[left] &&
+                       groom.skin_vertices[tip] == groom.skin_vertices[left], "coarse strand stays on its original joint");
+                expect(groom.vertices[right].position[0] - groom.vertices[left].position[0] > .0003F,
+                       "coarse ribbon compensates coverage around its centerline");
+            }
+        }
+        expect(part.lod_count[1] < part.lod_count[0] / 10 && part.lod_count.back() <= 12,
+               "distant groom does not retain every follicle");
     }
     vcr::CookedModelAsset model;
     constexpr unsigned side = 24;

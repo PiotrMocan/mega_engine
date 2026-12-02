@@ -238,6 +238,11 @@ void GameplayUpdateContext::set_camera_pose(
     has_camera_override = true;
 }
 
+const GameVideoControls* GameplayUpdateContext::video_controls() const noexcept {
+    if (!renderer_bridge || !renderer_bridge->video.query || !renderer_bridge->video.apply) return nullptr;
+    return &renderer_bridge->video;
+}
+
 void GameplayUpdateContext::set_camera_angles(
     const glm::vec3& position,
     const float yaw_radians,

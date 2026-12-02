@@ -1,6 +1,7 @@
 #pragma once
 
 #include "animated_character.hpp"
+#include "anti_aliasing.hpp"
 #include "audio_engine.hpp"
 #include "camera_projection.hpp"
 #include "cinematic_camera.hpp"
@@ -35,6 +36,24 @@ namespace vcr {
 class FlyCamera;
 class GameplaySession;
 
+// Window dimensions are in SDL window coordinates. A zero size leaves the
+// windowed size alone when switching back from desktop fullscreen.
+struct GameVideoSettings {
+    glm::ivec2 window_size{};
+    bool fullscreen = false;
+    bool vsync = false;
+    AntiAliasingMethod anti_aliasing = AntiAliasingMethod::off;
+    SmaaMode smaa_mode = SmaaMode::x1;
+    std::uint32_t shadow_resolution = 2048;
+    bool bloom = false;
+};
+
+struct GameVideoControls {
+    void* context = nullptr;
+    GameVideoSettings (*query)(void*) noexcept = nullptr;
+    bool (*apply)(void*, const GameVideoSettings&) = nullptr;
+};
+
 struct GameplayRendererBridge {
     void* context = nullptr;
     ModelBoundsProvider bounds_provider{};
@@ -58,6 +77,7 @@ struct GameplayRendererBridge {
     void (*notify_camera_cut)(void* context) noexcept = nullptr;
     bool (*emit_particle_burst)(void* context, const ParticleLayer&, const glm::mat4& world) noexcept = nullptr;
     void (*clear_particle_bursts)(void* context) noexcept = nullptr;
+    GameVideoControls video{};
 };
 
 struct GameplayFrameInput {
@@ -93,6 +113,8 @@ struct GameplayUpdateContext {
     float camera_override_pitch_radians = -0.20943951023F;
     bool has_camera_override = false;
     bool suppress_default_camera_look = false;
+
+    [[nodiscard]] const GameVideoControls* video_controls() const noexcept;
 
     [[nodiscard]] bool emit_particle_burst(const ParticleLayer& layer, const glm::mat4& world) const noexcept {
         return renderer_bridge && renderer_bridge->emit_particle_burst &&

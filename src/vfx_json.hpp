@@ -7,7 +7,7 @@
 
 namespace vcr {
 inline constexpr std::array<std::string_view, 4> decal_patterns{"impact", "footprint", "dirt", "puddle"};
-inline constexpr std::array<std::string_view, 4> particle_shapes{"soft", "flame", "cloud", "ribbon"};
+inline constexpr std::array<std::string_view, 5> particle_shapes{"soft", "flame", "cloud", "ribbon", "pollen"};
 
 inline nlohmann::json encode_vfx(const VfxSettings& v, SceneNodeKind kind) {
     if (kind == SceneNodeKind::particle_emitter) {

@@ -258,8 +258,8 @@ bool resolve_sandboxed_audio_file(
         error = "Asset root is inaccessible or is a symbolic link.";
         return false;
     }
-    const std::filesystem::path canonical_root =
-        weakly_canonical_asset_path(asset_root, fs_err);
+    auto canonical_root = weakly_canonical_asset_path(asset_root, fs_err);
+    if (!fs_err) canonical_root = extended_windows_path(std::move(canonical_root));
     if (fs_err ||
         !std::filesystem::is_directory(canonical_root, fs_err) ||
         fs_err) {

@@ -6,16 +6,24 @@ Standalone procedural vegetation authoring, 3D foliage painting, LOD optimizatio
 
 `vulkan_vegetation_studio.exe` shares the same cooked formats (`*.vcrasset.json`, `*.vcrmesh`, `*.vcrmaterial.json`, `*.vcrtexture.json`, PNG textures) and shaders as `vulkan_cube` and `vulkan_editor`, allowing both human artists and autonomous AI agents to create, tune, stress-test, and publish vegetation straight into engine game projects.
 
-## Archetypes & Built-in Presets (14 Presets Across 6 Archetypes)
+The tree fern, lace cyathea and windward palm styles cook separate, twisted leaflet strips on both sides of each rachis for LOD0 and LOD1. Their coarser crowns reuse the same atlas and sample attachment points from the full crown. This keeps the dry skirt and upright young leaves distributed throughout the six levels.
+
+## Archetypes & Built-in Presets (20 Presets Across 6 Archetypes)
 
 | Archetype (`VegetationArchetype`) | Built-in Presets | Notes |
 | --- | --- | --- |
 | `grass_patch_gpu` | `meadow_fescue_gpu`, `steppe_dry_grass_gpu` | GPU-animated blade patches validated with `validate_gpu_grass_submesh` across LOD0–LOD5 |
-| `grass_tuft` | `wild_fern_tuft`, `wetland_reed_clump` | Ground tufted herbaceous clusters and wetland reeds |
+| `grass_tuft` | `wild_fern_tuft`, `wetland_reed_clump`, `rainforest_alocasia`, `inlet_sword_fern`, `inlet_maidenhair`, `inlet_asplenium` | Ground tufts, wetland reeds and arching elephant-ear leaves on individual petioles |
 | `bush` | `forest_hazel_bush`, `arid_scrub_bush` | Multi-stem branching woody shrubs |
-| `broadleaf_tree` | `silver_birch`, `ancient_oak`, `autumn_maple`, `winter_bare_oak` | Recursive branching crowns, full/sparse/bare foliage states |
+| `broadleaf_tree` | `silver_birch`, `ancient_oak`, `autumn_maple`, `winter_bare_oak`, `rainforest_fig` | Recursive branching crowns, full/sparse/bare foliage states, fig buttresses and hanging roots |
 | `conifer_tree` | `nordic_pine`, `alpine_spruce` | Whorl-tiered coniferous silhouettes |
-| `palm_tree` | `tropical_coconut_palm`, `desert_date_palm` | Curved trunks, radial arched fronds, optional dry skirt |
+| `palm_tree` | `tropical_coconut_palm`, `desert_date_palm`, `rainforest_tree_fern` | Curved trunks, palm or pinnate fern fronds, optional dry skirt |
+
+The rainforest presets can be regenerated through the same CLI, MCP and editor entry points. In a broadleaf recipe, `growth.buttress_reach_meters` controls the radial extent of the trunk buttresses. Positive values also enable hanging roots below primary limbs on the three nearest LODs. The `tree_fern` and `alocasia` foliage styles use separate transparent botanical sources.
+
+The **Fork asymmetry** control in the Growth panel sets `growth.fork_asymmetry` (0–1) for broadleaf trees. With a positive value, the trunk grows scaffold limbs with unequal forks and attached leaf sprays. Coarser LODs retain a subset of the same branch sockets. Zero preserves the original recipe generator.
+
+`sword_fern` produces narrow arching fronds on a creeping rhizome, `maidenhair` carries fan-shaped pinnae on long dark stipes, and `nest_fern` grows a rosette of strap-shaped leaves. The terrestrial and epiphytic forms share the grass-tuft archetype. Set `growth.frond_count` and `growth.frond_arch` to control the rosette. All three styles retain an angularly distributed subset of the original fronds through six exported LODs. `fig_spray`, `lace_cyathea` and `windward_palm` provide additional cutouts for broadleaf and palm recipes.
 
 ## Key Studio Workflows
 
@@ -71,7 +79,7 @@ Gold dots mark recent crown picks while the studio generates the six LODs and te
 
 ## MCP Tools (17 tools)
 
-1. `veg.list_presets` — List all 14 built-in presets across the 6 archetypes.
+1. `veg.list_presets` — List all 20 built-in presets across the 6 archetypes.
 2. `veg.get_state` — Return active `recipe`, `bounds`, `report`, `arena`, `camera`, `lighting`, `paint_brush`, and `metrics`.
 3. `veg.apply_preset` — Switch active preset by `preset_id` with optional `seed`.
 4. `veg.set_recipe` — Merge partial or full recipe JSON changes and regenerate LODs.

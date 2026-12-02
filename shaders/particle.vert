@@ -40,6 +40,7 @@ void drawRibbon() {
     vec2 side = vec2(-direction.y, direction.x) * inversesqrt(max(dot(direction, direction), 1e-12));
     float width = branch == 0u ? 1.0 : mix(0.55, 0.04, float(i) / float(segments));
     clip.xy += side * focal * uv.x * fx.animation.z * width;
+    worldCenter = vec3(dot(fx.worldX, local), dot(fx.worldY, local), dot(fx.worldZ, local));
     gl_Position = clip;
     life = vec2(fx.animation.w / fx.animation.x, 0);
 }

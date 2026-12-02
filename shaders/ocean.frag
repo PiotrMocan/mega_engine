@@ -24,6 +24,7 @@ layout(set = 0, binding = 0, std140) uniform FrameUniforms
     vec4 oceanDirectionTransparency;
 } frame;
 layout(set = 0, binding = 3) uniform sampler2D skyTexture;
+layout(set = 0, binding = 4) uniform sampler2DShadow sunAtlas;
 
 const float pi = 3.141592653589793;
 
@@ -37,43 +38,7 @@ vec3 reflectedSky(vec3 direction)
     return textureLod(skyTexture, vec2(fract(uv.x), uv.y), 2.0).rgb;
 }
 
-// X: displacement, YZ: its analytic gradient. The six amplitudes sum to
-// half the authored crest-to-trough height, independently of wavelength.
-vec3 oceanSurface(vec2 position, float footprint, float horizonFade)
-{
-    // Analytic wave slopes need no textures or per-frame mesh uploads. Filter
-    // wavelengths smaller than a pixel to keep the distant sea from sparkling.
-    const vec2 directions[6] = vec2[6](
-        vec2(0.94, 0.342), vec2(-0.448, 0.894), vec2(0.707, -0.707),
-        vec2(0.243, 0.970), vec2(-0.832, -0.555), vec2(0.981, -0.196));
-    const float wavelengths[6] = float[6](18.0, 9.0, 4.2, 1.9, 0.8, 0.34);
-    const float slopes[6] = float[6](0.085, 0.065, 0.055, 0.045, 0.035, 0.025);
-    vec2 gradient = vec2(0.0);
-    float height = 0.0;
-    vec2 rotation = frame.oceanDirectionTransparency.xy;
-    mat2 waveRotation = mat2(rotation.x, rotation.y, -rotation.y, rotation.x);
-    for (int i = 0; i < 6; ++i)
-    {
-        vec2 direction = waveRotation * directions[i];
-        float wavelength = wavelengths[i] * frame.oceanParameters.w;
-        float frequency = 2.0 * pi / wavelength;
-        float amplitude = 0.5 * frame.oceanParameters.z
-            * (slopes[i] * wavelengths[i] / 2.468) * horizonFade;
-        float phase = dot(direction, position) * frequency
-            - sqrt(9.81 * frequency) * frame.oceanParameters.y + float(i) * 1.73;
-        // Bend each crest across its travel direction to avoid parallel stripes.
-        vec2 crossDirection = vec2(-direction.y, direction.x);
-        float crossPhase = dot(crossDirection, position) * frequency * 0.57
-            + frame.oceanParameters.y * 0.23;
-        vec2 phaseGradient = direction + crossDirection * (0.57 * cos(crossPhase));
-        phase += sin(crossPhase);
-        float filterWeight = 1.0 - smoothstep(0.15, 0.65,
-                                              footprint / wavelength);
-        height += sin(phase) * amplitude * filterWeight;
-        gradient += phaseGradient * cos(phase) * amplitude * frequency * filterWeight;
-    }
-    return vec3(height, gradient);
-}
+#include "ocean_surface.glsl"
 
 void main()
 {
@@ -97,7 +62,7 @@ void main()
     {
         for (int iteration = 0; iteration < 6; ++iteration)
         {
-            vec3 surface = oceanSurface(position.xz, footprint, horizonFade);
+            vec3 surface = oceanSurface(position.xz, footprint, horizonFade, frame.oceanParameters, frame.oceanDirectionTransparency.xy);
             float error = position.y - level - surface.x;
             if (abs(error) < 0.001) break;
             if (error > 0.0) nearDistance = distanceToWater;
@@ -117,7 +82,7 @@ void main()
         discard;
     gl_FragDepth = depth;
 
-    vec3 surface = oceanSurface(position.xz, footprint, horizonFade);
+    vec3 surface = oceanSurface(position.xz, footprint, horizonFade, frame.oceanParameters, frame.oceanDirectionTransparency.xy);
     vec3 normal = normalize(vec3(-surface.y, 1.0, -surface.z));
     if (lighting.rain.x * lighting.rain.z > 0.0 && distanceToWater < 20.0 && rainExposed(position)) {
         float nearby = 1.0 - smoothstep(6.0,20.0,distanceToWater);
@@ -145,6 +110,8 @@ void main()
         * (nDotL / (nDotL * (1.0 - k) + k));
     float sunFresnel = 0.0204 + 0.9796 * pow(1.0 - vDotH, 5.0);
     vec3 sun = frame.sunColorSkyYaw.rgb * frame.sunDirectionIntensity.w * cloudSunVisibility(position, light);
+    if (frame.oceanDirectionTransparency.w > 0.0 && lighting.options.x > 0.5)
+        sun *= cascadedVisibility(sunAtlas, position, normal, light);
     vec3 glint = sun * distribution * visibility * sunFresnel
         / max(4.0 * nDotV, 0.001);
     vec3 ambient = lighting.options.x > 0.5

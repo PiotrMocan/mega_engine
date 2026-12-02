@@ -730,6 +730,10 @@ std::uint64_t Renderer::editor_texture_gpu_bytes() const noexcept {
     return state_->renderer.editor_texture_gpu_bytes();
 }
 
+std::vector<Renderer::ModelLodDraw> Renderer::visible_model_lods(bool skinned_only) const {
+    return state_->renderer.visible_model_lods(skinned_only);
+}
+
 Renderer::RenderedNodeDiagnostics Renderer::inspect_rendered_node(SceneNodeId id) const noexcept {
     return state_->renderer.inspect_rendered_node(id);
 }

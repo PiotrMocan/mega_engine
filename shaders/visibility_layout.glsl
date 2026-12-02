@@ -8,5 +8,6 @@ struct Group {
     uint counts[kModelLods];
     uint firsts[kModelLods];
     float errors[kModelLods];
+    vec4 lodSphere;
 };
 #endif

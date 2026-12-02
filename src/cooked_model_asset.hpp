@@ -29,6 +29,10 @@ inline constexpr std::uint32_t material_coverage_glass_bit = 16U;
 inline constexpr std::uint32_t material_coverage_detail_aa_bit = 32U;
 inline constexpr std::uint32_t material_coverage_local_resolve_bit = 64U;
 inline constexpr std::uint32_t material_landscape_detail_bit = 128U;
+inline constexpr std::uint32_t material_tidal_sand_bit = 256U;
+inline constexpr std::uint32_t material_tidal_swash_bit = 512U;
+inline constexpr std::uint32_t material_stream_water_bit = 1024U;
+inline constexpr std::uint32_t material_stream_bank_probes_bit = 2048U;
 inline constexpr std::uint32_t material_coverage_transparent_mask =
     material_coverage_alpha_blend_bit | material_coverage_glass_bit;
 
@@ -47,6 +51,7 @@ struct CookedModelSubmesh {
     std::uint32_t material_index = 0U;
     std::string name{};
     std::optional<float> authored_geometric_error{};
+    std::optional<float> lod_cull_error{}; // Model-space error when this detail is omitted.
     // Runtime-prepared or prebaked (v2/v3) index ranges.
     std::array<std::uint32_t, model_lod_count> lod_first{};
     std::array<std::uint32_t, model_lod_count> lod_count{};
@@ -78,6 +83,7 @@ struct CookedModelMaterial {
     std::filesystem::path relative_path{};
     std::string name{};
     PbrMaterial factors{};
+    std::string shoe_contact_sound{}; // Audio path relative to the project asset root.
     std::optional<std::filesystem::path> base_color_texture{};
     std::optional<std::filesystem::path> normal_texture{};
     // Linear glTF packing: G roughness, B metallic; optional R occlusion.
@@ -119,6 +125,8 @@ struct CookedModelCollision {
     std::vector<std::array<float, 3U>> triangle_positions{};
     std::vector<std::uint32_t> triangle_indices{};
     bool authored_in_metadata = false;
+    std::vector<std::string> material_shoe_sounds{};
+    std::vector<std::uint32_t> triangle_materials{};
 };
 
 struct CookedAnimationReference {
@@ -147,6 +155,8 @@ struct CookedModelAsset {
     bool skinned_lods = false;
     bool generate_lods = true;
     bool prebaked_lods = false;
+    // Authored volumes enclosed by opaque render geometry at every LOD.
+    std::vector<CookedCollisionBox> occlusion_boxes{};
 
     [[nodiscard]] bool is_skinned() const noexcept {
         return !skeleton.empty() &&

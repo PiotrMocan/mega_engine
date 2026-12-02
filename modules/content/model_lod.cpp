@@ -596,61 +596,183 @@ void add_crown_interiors(CookedModelAsset& model, CookedModelSubmesh& mesh,
     return true;
 }
 
-// The studio emits two triangles per ribbon segment. Decimate along each
-// strand, retaining its root, tip, width, skin weights and original vertex IDs.
+// Very distant cards become a skinned volume. Each sector uses support points
+// from its own locks, retaining the crown, swept fringe and a separate low tail.
+bool prepare_hair_shell(CookedModelAsset& model, CookedModelSubmesh& mesh,
+                        std::size_t level, std::size_t index_limit) {
+    constexpr unsigned sectors = 8, bands = 3;
+    constexpr std::array<unsigned, 24> faces{2,4,0, 2,1,4, 2,5,1, 2,0,5,
+                                             3,0,4, 3,4,1, 3,1,5, 3,5,0};
+    struct Cell {
+        std::array<float, 6> extent{};
+        std::array<unsigned, 6> support{};
+        std::array<float, 2> uv{};
+        float best_area{};
+        bool populated{};
+    };
+    std::array<Cell, sectors * bands> cells{};
+    const auto position = [&](unsigned index) {
+        const auto& p = model.vertices[index].position;
+        return glm::vec3(p[0], p[1], p[2]);
+    };
+    const auto range = std::span<const unsigned>(model.indices).subspan(mesh.first_index, mesh.index_count);
+    glm::vec3 lo = position(range.front()), hi = lo;
+    for (const auto i : range) {
+        lo = glm::min(lo, position(i));
+        hi = glm::max(hi, position(i));
+    }
+    const auto center = .5F * (lo + hi);
+    const float height = std::max(hi.y - lo.y, 1.e-6F);
+    for (std::size_t tri = 0; tri < range.size(); tri += 3) {
+        const auto a = position(range[tri]), b = position(range[tri + 1]), c = position(range[tri + 2]);
+        const auto p = (a + b + c) / 3.F;
+        const float angle = std::atan2(p.z - center.z, p.x - center.x);
+        const auto sector = std::min(sectors - 1, static_cast<unsigned>((angle + 3.141593F) * (sectors / 6.283186F)));
+        const auto band = std::min(bands - 1, static_cast<unsigned>(std::max(0.F, (p.y - lo.y) / height) * bands));
+        auto& cell = cells[band * sectors + sector];
+        const auto normal = glm::cross(b - a, c - a);
+        const float area = glm::dot(normal, normal);
+        if (area <= 0.F) continue;
+        if (area > cell.best_area) {
+            cell.best_area = area;
+            for (unsigned k = 0; k < 2; ++k)
+                cell.uv[k] = (model.vertices[range[tri]].texcoord[k] + model.vertices[range[tri+1]].texcoord[k] +
+                              model.vertices[range[tri+2]].texcoord[k]) / 3.F;
+        }
+        for (unsigned corner = 0; corner < 3; ++corner) {
+            const auto i = range[tri + corner];
+            const auto v = position(i);
+            for (unsigned k = 0; k < 6; ++k) {
+                const float d = (k % 2 ? -1.F : 1.F) * v[k / 2];
+                if (!cell.populated || d > cell.extent[k]) {
+                    cell.extent[k] = d;
+                    cell.support[k] = i;
+                }
+            }
+            cell.populated = true;
+        }
+    }
+    const auto occupied = static_cast<unsigned>(std::ranges::count(cells, true, &Cell::populated));
+    const auto count = occupied * faces.size();
+    if (!count || count >= mesh.lod_count[level - 1] ||
+        count > index_limit - model.indices.size() ||
+        model.vertices.size() > 32'000'000U - occupied * 6U) return false;
+    mesh.lod_first[level] = static_cast<unsigned>(model.indices.size());
+    for (const auto& cell : cells) {
+        if (!cell.populated) continue;
+        const auto first = static_cast<unsigned>(model.vertices.size());
+        for (const auto source : cell.support) {
+            auto v = model.vertices[source];
+            const auto skin = model.skin_vertices[source];
+            v.texcoord = cell.uv;
+            model.vertices.push_back(v);
+            model.skin_vertices.push_back(skin);
+        }
+        for (const auto i : faces)
+            model.indices.push_back(first + i);
+    }
+    mesh.lod_count[level] = static_cast<unsigned>(count);
+    return true;
+}
+
+// Studio ribbons connect consecutive left/right pairs. Select one representative
+// per block of follicles, widening it around the original centerline. The High
+// range stays intact and every coarse vertex inherits the original skin weights.
 bool prepare_strand_lods(CookedModelAsset& model, CookedModelSubmesh& mesh,
                          float scale, std::size_t max_indices) {
     const auto first = static_cast<std::size_t>(mesh.first_index);
     const auto count = static_cast<std::size_t>(mesh.index_count);
-    if (count == 0 || count % 6U != 0U) return false;
+    if (!count || count % 6U || model.skin_vertices.size() != model.vertices.size()) return false;
     const auto segments = count / 6U;
     std::vector<std::size_t> starts{0};
     for (std::size_t q = 0; q < segments; ++q) {
         const auto* quad = model.indices.data() + first + 6U * q;
         if (quad[2] != quad[3] || quad[1] != quad[4]) return false;
-        if (q != 0U) {
-            const auto* previous = quad - 6;
-            if (quad[0] != previous[2] || quad[1] != previous[5]) starts.push_back(q);
-        }
+        if (q && (quad[0] != quad[-4] || quad[1] != quad[-1])) starts.push_back(q);
     }
-    if (starts.size() == segments) return false;
+    const auto strands = starts.size();
     starts.push_back(segments);
-    constexpr std::array ratios{1.0F, 0.78F, 0.55F, 0.38F, 0.23F, 0.10F};
-    // Applied in model space. Keep the fine silhouette until subpixel size.
-    constexpr std::array errors{0.0F, 0.0005F, 0.001F, 0.0025F, 0.005F, 0.012F};
-    const auto kept_segments = [&](std::size_t length, std::size_t level) {
-        return static_cast<std::size_t>(std::ceil(static_cast<double>(length) * ratios[level]));
-    };
+    const bool cards = (model.materials[mesh.material_index].coverage & material_coverage_alpha_mask_bit) != 0U;
+    // A textured lock already represents many fibers. Thin the authored locks
+    // progressively while keeping enough curve samples around the crown.
+    const auto block = cards ? std::array<std::size_t, 6>{1, 2, 4, 8, 16, 32}
+                             : std::array<std::size_t, 6>{1, 12, 32, 80, 192, 384};
+    const auto subdivisions = cards ? std::array<std::size_t, 6>{0, 10, 8, 5, 3, 2}
+                                    : std::array<std::size_t, 6>{0, 4, 3, 3, 2, 2};
+    const auto width = cards ? std::array{1.F, 1.25F, 1.70F, 2.5F, 3.5F, 4.F}
+                             : std::array{1.F, 5.F, 9.F, 14.F, 22.F, 32.F};
+    const auto errors = cards ? std::array{0.F, .00020F, .00046F, .00115F, .0027F, .0064F}
+                              : std::array{0.F, .00068F, .00145F, .0031F, .0061F, .0122F};
+    // Dedicated facial or stubble sections have much shorter fibers than a
+    // full hairstyle. Their strand density stops resolving at a smaller range.
+    bool micro_fibers = !cards;
+    const float short_length = .032F * scale;
+    for (std::size_t s = 0; micro_fibers && s < strands; ++s) {
+        const auto& root = model.vertices[model.indices[first + 6 * starts[s]]].position;
+        const auto& tip = model.vertices[model.indices[first + 6 * (starts[s + 1] - 1) + 2]].position;
+        float distance_sq = 0.F;
+        for (unsigned axis = 0; axis < 3; ++axis)
+            distance_sq += (tip[axis] - root[axis]) * (tip[axis] - root[axis]);
+        micro_fibers = distance_sq <= short_length * short_length;
+    }
+    constexpr std::size_t max_vertices = 32'000'000U;
     for (std::size_t level = 1; level < model_lod_count; ++level) {
+        mesh.lod_first[level] = mesh.lod_first[level - 1];
+        mesh.lod_count[level] = mesh.lod_count[level - 1];
+        mesh.lod_error[level] = errors[level] * std::max(scale, .001F) * (micro_fibers ? .45F : 1.F);
+        if (cards && level + 1 == model_lod_count && prepare_hair_shell(model, mesh, level, max_indices)) continue;
+        const auto blocks = (strands + block[level] - 1U) / block[level];
+        if (blocks * subdivisions[level] * 6U > max_indices - model.indices.size() ||
+            model.vertices.size() > max_vertices ||
+            blocks * (subdivisions[level] + 1U) * 2U > max_vertices - model.vertices.size()) continue;
+
         const auto offset = model.indices.size();
-        std::size_t total = 0;
-        for (std::size_t strand = 1; strand < starts.size(); ++strand) {
-            const auto length = starts[strand] - starts[strand - 1];
-            total += 6U * kept_segments(length, level);
-        }
-        mesh.lod_error[level] = errors[level] * std::max(scale, 0.001F);
-        if (total >= mesh.lod_count[level - 1] || total > max_indices - offset) {
-            mesh.lod_first[level] = mesh.lod_first[level - 1];
-            mesh.lod_count[level] = mesh.lod_count[level - 1];
-            continue;
-        }
-        model.indices.resize(offset + total);
-        std::size_t dst = offset;
-        for (std::size_t strand = 1; strand < starts.size(); ++strand) {
-            const auto begin = starts[strand - 1];
-            const auto length = starts[strand] - begin;
-            const auto keep = kept_segments(length, level);
-            const auto* quads = model.indices.data() + first + 6U * begin;
-            for (std::size_t k = 0; k < keep; ++k) {
-                const auto* root = quads + 6U * (k * length / keep);
-                const auto* tip = quads + 6U * ((k + 1U) * length / keep - 1U);
-                const std::array quad{root[0], root[1], tip[2], tip[2], root[1], tip[5]};
-                std::copy(quad.begin(), quad.end(), model.indices.begin() + dst);
-                dst += 6U;
+        const auto vertex_start = model.vertices.size();
+        for (std::size_t base = 0; base < strands; base += block[level]) {
+            // Vary the representative within each block to avoid regular stripes.
+            const std::uint32_t hash = (static_cast<std::uint32_t>(base) + 1U) * 2654435761U;
+            const auto strand = base + (hash >> 12U) % std::min(block[level], strands - base);
+            const auto begin = starts[strand];
+            const auto length = starts[strand + 1U] - begin;
+            const auto keep = std::min(length, subdivisions[level]);
+            std::uint32_t previous = 0;
+            for (std::size_t k = 0; k <= keep; ++k) {
+                const auto q = first + 6U * (begin + (k == keep ? length - 1U : k * length / keep));
+                const auto a = model.indices[q + (k == keep ? 2U : 0U)];
+                const auto b = model.indices[q + (k == keep ? 5U : 1U)];
+                auto left = model.vertices[a], right = model.vertices[b];
+                float width_sq = 0.F;
+                for (unsigned axis = 0; axis < 3; ++axis) {
+                    const float delta = right.position[axis] - left.position[axis];
+                    width_sq += delta * delta;
+                }
+                const float max_width = (cards ? .028F : .015F) * scale;
+                const float factor = std::clamp(max_width / std::sqrt(std::max(width_sq, 1.e-16F)),
+                                                1.F, width[level]);
+                for (unsigned axis = 0; axis < 3; ++axis) {
+                    const float extra = .5F * (factor - 1.F) * (right.position[axis] - left.position[axis]);
+                    left.position[axis] -= extra;
+                    right.position[axis] += extra;
+                }
+                const auto pair = static_cast<std::uint32_t>(model.vertices.size());
+                model.vertices.push_back(left);
+                model.vertices.push_back(right);
+                const auto skin_a = model.skin_vertices[a], skin_b = model.skin_vertices[b];
+                model.skin_vertices.push_back(skin_a);
+                model.skin_vertices.push_back(skin_b);
+                if (k) model.indices.insert(model.indices.end(),
+                    {previous, previous + 1U, pair, pair, previous + 1U, pair + 1U});
+                previous = pair;
             }
         }
-        mesh.lod_first[level] = static_cast<std::uint32_t>(offset);
-        mesh.lod_count[level] = static_cast<std::uint32_t>(total);
+        if (model.indices.size() - offset >= mesh.lod_count[level]) {
+            model.vertices.resize(vertex_start);
+            model.skin_vertices.resize(vertex_start);
+            model.indices.resize(offset);
+        } else {
+            mesh.lod_first[level] = static_cast<std::uint32_t>(offset);
+            mesh.lod_count[level] = static_cast<std::uint32_t>(model.indices.size() - offset);
+        }
     }
     return true;
 }
@@ -1048,13 +1170,21 @@ void prepare_model_lods(CookedModelAsset &model, const std::filesystem::path& as
         const auto first = static_cast<std::uint32_t>(mesh.first_index);
         const auto count = static_cast<std::uint32_t>(mesh.index_count);
         const float epsilon = 1.0e-6F * std::max(scale, 1.0F);
+        if (mesh.lod_cull_error) {
+            for (std::size_t level = 1; level < model_lod_count; ++level)
+                mesh.lod_error[level] = *mesh.lod_cull_error;
+            continue;
+        }
         if (model.skinned_lods && mesh.material_index < model.materials.size() &&
             model.materials[mesh.material_index].factors.model == MaterialModel::strand_hair &&
             prepare_strand_lods(model, mesh, scale, max_indices)) continue;
-        // Generic triangle simplification cannot preserve procedural blade or strand fiber encoding.
+        const bool textured_hair = mesh.material_index < model.materials.size() &&
+            model.materials[mesh.material_index].factors.model == MaterialModel::strand_hair &&
+            (model.materials[mesh.material_index].coverage & material_coverage_alpha_mask_bit) != 0U;
+        // Procedural blades and strands encode geometry in UVs. Authored locks have conventional UVs.
         if (count < 96 || (mesh.material_index < model.materials.size() &&
             (model.materials[mesh.material_index].factors.model == MaterialModel::gpu_grass ||
-             model.materials[mesh.material_index].factors.model == MaterialModel::strand_hair))) {
+             (model.materials[mesh.material_index].factors.model == MaterialModel::strand_hair && !textured_hair)))) {
             mesh.lod_count.fill(count);
             for (unsigned level = 1; level < model_lod_count; ++level)
                 mesh.lod_error[level] = static_cast<float>(level) * epsilon;
@@ -1069,9 +1199,9 @@ void prepare_model_lods(CookedModelAsset &model, const std::filesystem::path& as
             count >= 16U * 9U && count <= 512U * 3U && count % 9U == 0U;
         const bool crown = has_foliage && alpha_masked && !preserve_mapping &&
             model.skin_vertices.empty() && !model.skinned_lods;
-        const auto opacity = alpha_masked && !preserve_mapping && (crown || count >= 512U * 3U)
+        const auto opacity = !textured_hair && alpha_masked && !preserve_mapping && (crown || count >= 512U * 3U)
             ? foliage_opacity(model.materials[mesh.material_index], asset_root) : std::nullopt;
-        if (!preserve_mapping && ((alpha_masked && count >= 512U * 3U) || blade_strips)) {
+        if (!textured_hair && !preserve_mapping && ((alpha_masked && count >= 512U * 3U) || blade_strips)) {
             if (position_ids.empty()) {
                 position_ids = build_position_ids(
                     std::span{model.vertices}.first(original_vertex_count));
@@ -1124,7 +1254,7 @@ void prepare_model_lods(CookedModelAsset &model, const std::filesystem::path& as
                 : opaque_error_limits[level];
             const unsigned options = alpha_masked && !preserve_mapping
                 ? static_cast<unsigned>(meshopt_SimplifyPermissive |
-                    (level >= 4U ? meshopt_SimplifyLockBorder : 0))
+                    (level >= 4U ? (textured_hair ? meshopt_SimplifyPrune : meshopt_SimplifyLockBorder) : 0))
                 : static_cast<unsigned>(meshopt_SimplifyLockBorder);
             auto reduced = meshopt_simplifyWithAttributes(
                 scratch.data(), model.indices.data() + first, count,

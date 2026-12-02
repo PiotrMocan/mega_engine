@@ -312,6 +312,7 @@ struct McpCommand {
     float lod_fade_seconds = 0.25F;
     bool lod_fade_seconds_supplied = false;
     bool enabled = false;
+    bool include_model_draws = false;
     LightingSettings lighting{};
     ExposureSettings exposure{};
     ColorGrading color_grading = ColorGrading::off;

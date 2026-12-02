@@ -75,11 +75,13 @@ struct VegetationRecipe {
     float trunk_lean = 0.14F;
     float trunk_curve = 0.28F;
     float trunk_flare = 0.35F;
+    float buttress_reach_meters = 0.0F;
     float bark_roughness = 0.86F;
     glm::vec3 bark_color_srgb{0.76F, 0.74F, 0.70F};
 
     std::uint32_t primary_branches = 6U;
     std::uint32_t branch_levels = 3U;
+    float fork_asymmetry = 0.0F;
     float branch_spread = 0.72F;
     float branch_droop = 0.22F;
     std::uint32_t whorl_count = 7U;

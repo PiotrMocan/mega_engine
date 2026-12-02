@@ -3,6 +3,8 @@
 
 #include "character_strand_groom.hpp"
 #include "character_hair_motion.hpp"
+#include "character_game_mesh.hpp"
+#include "character_blender_hair.hpp"
 #include "character_wardrobe.hpp"
 #include "cooked_audio_asset.hpp"
 #include "cooked_texture_asset.hpp"
@@ -10,6 +12,7 @@
 #include "job_system.hpp"
 #include "localization.hpp"
 #include "motion_matching.hpp"
+#include "model_lod.hpp"
 #include "png_encoder.hpp"
 #include "prefab_io.hpp"
 #include "runtime_assets.hpp"
@@ -4112,7 +4115,9 @@ CharacterMeshBuildResult build_character_mesh(const CharacterPackage& input_pkg)
             const CharacterGroomInputs groom_in =
                 build_groom_inputs_from_template(pkg, *tpl, eval, result.head_skin_patches,
                     mb.vertices, mb.skin_vertices, mb.indices);
-            const CharacterStrandGroomMesh groom =
+            if (const auto path = resolve_human_template_path(pkg.body.gender))
+                result.fitted_hair = fit_blender_hair(path->parent_path() / "hair", groom_in);
+            CharacterStrandGroomMesh groom =
                 build_character_strand_groom_mesh(groom_in);
             if (!groom.indices.empty() && !groom.vertices.empty()) {
                 PbrMaterial hair_mat{};
@@ -4125,6 +4130,7 @@ CharacterMeshBuildResult build_character_mesh(const CharacterPackage& input_pkg)
                 auto hair_sub = begin_submesh(
                     "hair", CharacterPaintTarget::hair, sanitize_pbr_material(hair_mat));
 
+                result.groom = std::move(groom.groom);
                 const auto hair_v_start = static_cast<std::uint32_t>(mb.vertices.size());
                 mb.vertices.insert(mb.vertices.end(), groom.vertices.begin(), groom.vertices.end());
                 mb.skin_vertices.insert(
@@ -6894,8 +6900,9 @@ static bool cook_character_package(
         error = "Procedural character mesh produced zero geometry.";
         return false;
     }
-    const auto baked_textures = bake_character_textures(
+    auto baked_textures = bake_character_textures(
         pkg, mesh, options.texture_resolution);
+    prepare_character_game_mesh(mesh, baked_textures, pkg.body.detail_tier);
 
     report.vertex_count = static_cast<std::uint32_t>(mesh.vertices.size());
     report.triangle_count = static_cast<std::uint32_t>(mesh.indices.size() / 3U);
@@ -6918,7 +6925,17 @@ static bool cook_character_package(
     Json submesh_array = Json::array();
     for (std::size_t si = 0U; si < mesh.submeshes.size(); ++si) {
         const CharacterSubmeshBuild& sub = mesh.submeshes[si];
-        const std::string& slot = sub.name;
+        const std::string& slot = mesh.submeshes[sub.material_index].name;
+        Json part{
+            {"name", sub.name}, {"first_index", sub.first_index}, {"index_count", sub.index_count},
+            {"material_index", sub.material_index}, {"material", "materials/" + slot + ".vcrmaterial.json"}
+        };
+        if (sub.name == "hair_detail") {
+            // Approximate radius of the detail envelope, in model-space metres.
+            part["lod_cull_error"] = .00055F;
+        }
+        submesh_array.push_back(std::move(part));
+        if (si != sub.material_index) continue;
 
         const std::string bc_png_rel = "source/" + slot + "_base_color.png";
         const std::string nrm_png_rel = "source/" + slot + "_normal.png";
@@ -6976,8 +6993,9 @@ static bool cook_character_package(
         const std::string mat_rel = "materials/" + slot + ".vcrmaterial.json";
         const bool is_outfit_slot =
             (slot == "outfit_primary" || slot == "outfit_secondary");
+        const bool is_hair = sub.material.model == MaterialModel::strand_hair;
         const bool texture_driven_pbr =
-            (slot == "skin" || slot == "eyes" || slot == "inner_mouth" || slot == "hair" || is_outfit_slot);
+            (slot == "skin" || slot == "eyes" || slot == "inner_mouth" || is_hair || is_outfit_slot);
         Json pbr_json{
             {"base_color", {1.0F, 1.0F, 1.0F, sub.material.base_color.a}},
             {"metallic", texture_driven_pbr ? 1.0F : sub.material.metallic},
@@ -7001,11 +7019,15 @@ static bool cook_character_package(
                  {"metallic_roughness", mr_tex_rel},
              }},
         };
-        if (slot == "skin" || slot == "inner_mouth" || slot == "hair" || is_outfit_slot) {
+        if (slot == "skin" || slot == "inner_mouth" || is_hair || is_outfit_slot) {
             mat_json["occlusion_in_metallic_roughness"] = true;
         }
-        if (slot == "hair" || is_outfit_slot) {
+        if (is_hair || is_outfit_slot) {
             mat_json["double_sided"] = true;
+            if (is_hair && mesh.vertices[mesh.indices[sub.first_index]].texcoord[0] < 1.F) {
+                mat_json["alpha_mode"] = "mask";
+                mat_json["alpha_cutoff"] = .42F;
+            }
         } else if (slot == "cornea") {
             mat_json["glass"] = true;
             mat_json["double_sided"] = false;
@@ -7017,13 +7039,7 @@ static bool cook_character_package(
         ++report.cooked_file_count;
 
         materials_array.push_back(mat_rel);
-        submesh_array.push_back(Json{
-            {"name", slot},
-            {"first_index", sub.first_index},
-            {"index_count", sub.index_count},
-            {"material_index", sub.material_index},
-            {"material", mat_rel},
-        });
+
     }
 
     // 4. Write all animations (.vcranim)
@@ -7165,6 +7181,27 @@ static bool cook_character_package(
     if (!write_text_file_atomic(
             (staging_dir / asset_json_rel).make_preferred(), model_json.dump(2) + "\n", error)) {
         return false;
+    }
+    // Run the same preparation as the runtime against the published material
+    // definitions. The private staging directory keeps mesh and weight remaps
+    // together until every level and the descriptor are ready to publish.
+    {
+        auto loaded = load_cooked_model_asset(asset_root, model_directory / asset_json_rel);
+        if (!loaded) { error = loaded.error().message; return false; }
+        auto geometry = std::move(loaded).value();
+        prepare_model_lods(geometry, asset_root);
+        optimize_model_geometry(geometry);
+        std::vector<std::uint8_t> bytes;
+        if (!serialize_prebaked_vcrmesh(geometry, bytes, error) ||
+            !write_bytes_file_atomic((staging_dir / mesh_rel).make_preferred(), bytes, error) ||
+            !write_cooked_skin_file((staging_dir / skin_rel).make_preferred(), mesh.skeleton, geometry.skin_vertices, error)) {
+            return false;
+        }
+        model_json["prebaked_lods"] = true;
+        model_json["generate_lods"] = false;
+        model_json["geometry"]["vertex_count"] = geometry.vertices.size();
+        model_json["geometry"]["index_count"] = geometry.indices.size();
+        if (!write_text_file_atomic(staging_dir / asset_json_rel, model_json.dump(2) + "\n", error)) return false;
     }
     ++report.cooked_file_count;
 

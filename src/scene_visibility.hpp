@@ -38,12 +38,18 @@ class ViewFrustum final {
   public:
     explicit ViewFrustum(const glm::mat4 &view_projection) noexcept;
     [[nodiscard]] bool intersects(const Bounds &bounds) const noexcept;
+    // Tighten the reverse-Z far plane only if a genuine opaque parallelogram
+    // covers the entire guarded viewport between its near and current far planes.
+    bool clip_to_opaque_quad(glm::vec3 origin, glm::vec3 u, glm::vec3 v,
+                             const glm::mat4& vp, glm::vec3 eye) noexcept;
+    [[nodiscard]] const auto& covered_region() const noexcept { return covered_region_; }
     [[nodiscard]] const auto &planes() const noexcept {
         return planes_;
     }
 
   private:
     std::array<glm::vec4, 6> planes_{};
+    std::optional<Bounds> covered_region_{};
 };
 
 // A cell is filled only when ALL four corners lie inside the silhouette of

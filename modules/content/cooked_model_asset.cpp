@@ -1,6 +1,7 @@
 #include "cooked_model_asset.hpp"
 #include "native_asset_path.hpp"
 #include "motion_matching.hpp"
+#include "scene_components.hpp"
 #include "asset_pak.hpp"
 #include "gpu_grass.hpp"
 
@@ -1011,6 +1012,38 @@ parse_material(
             coverage &= ~material_coverage_two_sided_bit;
         }
     }
+    if (const auto shore = metadata.find("tidal_surface"); shore != metadata.end()) {
+        const bool sand = *shore == "sand";
+        const bool swash = *shore == "swash";
+        const auto mode = coverage & (material_coverage_transparent_mask | material_coverage_alpha_mask_bit);
+        if (factors.model != MaterialModel::standard || has_tessellation || metadata.contains("landscape") ||
+            !((sand && mode == 0U) || (swash && mode == material_coverage_alpha_blend_bit))) {
+            return CookedModelLoadError{.code = CookedModelLoadErrorCode::invalid_material,
+                .message = "Tidal sand requires opaque standard PBR; swash requires standard alpha blend.",
+                .path = material_diag_path};
+        }
+        coverage |= sand ? material_tidal_sand_bit : material_tidal_swash_bit;
+    }
+    if (const auto stream = metadata.find("stream_water"); stream != metadata.end()) {
+        if (!stream->is_boolean()) return CookedModelLoadError{.code = CookedModelLoadErrorCode::invalid_material,
+            .message = "stream_water must be boolean.", .path = material_diag_path};
+        if (stream->get<bool>()) {
+            if (factors.model != MaterialModel::standard || has_tessellation || metadata.contains("tidal_surface") ||
+                (coverage & (material_coverage_transparent_mask | material_coverage_alpha_mask_bit)) != material_coverage_alpha_blend_bit ||
+                !metallic_roughness_texture) return CookedModelLoadError{.code = CookedModelLoadErrorCode::invalid_material,
+                    .message = "Stream water requires alpha-blended standard PBR and a channel map.", .path = material_diag_path};
+            coverage |= material_stream_water_bit;
+        }
+    }
+    if (const auto probes = metadata.find("stream_bank_probes"); probes != metadata.end()) {
+        if (!probes->is_boolean() || (probes->get<bool>() &&
+            ((coverage & material_stream_water_bit) == 0U || !base_color_texture))) {
+            return CookedModelLoadError{.code = CookedModelLoadErrorCode::invalid_material,
+                .message = "Stream bank probes require stream water and a base color probe atlas.",
+                .path = material_diag_path};
+        }
+        if (probes->get<bool>()) coverage |= material_stream_bank_probes_bit;
+    }
     if (const auto packed_ao = metadata.find("occlusion_in_metallic_roughness");
         packed_ao != metadata.end()) {
         if (!packed_ao->is_boolean()) {
@@ -1054,10 +1087,19 @@ parse_material(
         }
         coverage |= material_landscape_detail_bit;
     }
+    std::string shoe_sound;
+    if (metadata.contains("shoe_contact_sound")) {
+        if (!json_string(metadata, "shoe_contact_sound", options.maximum_reference_bytes, shoe_sound) ||
+            !valid_audio_asset_reference(shoe_sound) || shoe_sound.empty() || shoe_sound.find('\0') != std::string::npos) {
+            return CookedModelLoadError{.code = CookedModelLoadErrorCode::invalid_material,
+                .message = "shoe_contact_sound must be a relative audio asset path.", .path = material_diag_path};
+        }
+    }
     output = CookedModelMaterial{
         .relative_path = std::move(material_normalized),
         .name = std::move(name),
         .factors = factors,
+        .shoe_contact_sound = std::move(shoe_sound),
         .base_color_texture = std::move(base_color_texture),
         .normal_texture = std::move(normal_texture),
         .metallic_roughness_texture = std::move(metallic_roughness_texture),
@@ -1388,6 +1430,17 @@ void build_triangle_collision_proxy(
     asset.collision.triangle_positions.clear();
     asset.collision.triangle_indices.clear();
     asset.collision.triangle_indices.reserve(target_triangles * 3U);
+    if (std::ranges::any_of(asset.materials, [](const auto& m) { return !m.shoe_contact_sound.empty(); })) {
+        for (const auto& m : asset.materials) asset.collision.material_shoe_sounds.push_back(m.shoe_contact_sound);
+        auto& slots = asset.collision.triangle_materials;
+        slots.reserve(target_triangles);
+        std::size_t group = 0;
+        for (std::size_t t = 0; t < target_triangles; ++t) {
+            const auto source = (static_cast<std::uint64_t>(t) * total_triangles / target_triangles) * 3U;
+            while (group + 1 < asset.submeshes.size() && source >= asset.submeshes[group + 1].first_index) ++group;
+            slots.push_back(asset.submeshes[group].material_index);
+        }
+    }
 
     if (total_triangles <= maximum_cooked_collision_triangles) {
         asset.collision.triangle_positions.reserve(asset.vertices.size());
@@ -1702,6 +1755,16 @@ CookedModelLoadResult load_cooked_model_asset(
     CookedModelAsset asset{
         .metadata_relative_path = model_relative,
     };
+    if (const auto boxes = metadata.find("occlusion_boxes"); boxes != metadata.end()) {
+        if (!boxes->is_array() || boxes->size() > maximum_cooked_collision_boxes)
+            return fail(CookedModelLoadErrorCode::invalid_json, "Invalid occlusion box table.", model_diag_path);
+        for (const auto& item : *boxes) {
+            CookedCollisionBox box{};
+            if (!read_collision_box_json(item, box))
+                return fail(CookedModelLoadErrorCode::invalid_json, "Invalid opaque occlusion box.", model_diag_path);
+            asset.occlusion_boxes.push_back(box);
+        }
+    }
     if (const auto setting = metadata.find("skinned_lods"); setting != metadata.end()) {
         if (!setting->is_boolean())
             return fail(CookedModelLoadErrorCode::invalid_json, "skinned_lods must be boolean.", model_diag_path);
@@ -1958,12 +2021,23 @@ CookedModelLoadResult load_cooked_model_asset(
             }
             authored_geometric_error = parsed_error;
         }
+        std::optional<float> lod_cull_error;
+        if (authored.contains("lod_cull_error")) {
+            float value = 0.F;
+            if (!json_float_in_range(authored, "lod_cull_error", std::numeric_limits<float>::min(),
+                                     std::numeric_limits<float>::max(), value)) {
+                return fail(CookedModelLoadErrorCode::invalid_json,
+                            "Submesh lod_cull_error must be positive and finite.", model_diag_path);
+            }
+            lod_cull_error = value;
+        }
         CookedModelSubmesh submesh{
             .first_index = binary.first_index,
             .index_count = binary.index_count,
             .material_index = binary.material_index,
             .name = std::move(name),
             .authored_geometric_error = authored_geometric_error,
+            .lod_cull_error = lod_cull_error,
         };
         if (asset.prebaked_lods) {
             submesh.lod_first = binary.lod_first;

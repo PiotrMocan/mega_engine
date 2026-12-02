@@ -98,7 +98,54 @@ ViewFrustum::ViewFrustum(const glm::mat4 &m) noexcept {
     planes_ = {w + row(m, 0), w - row(m, 0), w + row(m, 1),
                w - row(m, 1), row(m, 2),     w - row(m, 2)};
 }
+bool ViewFrustum::clip_to_opaque_quad(glm::vec3 origin, glm::vec3 u, glm::vec3 v,
+                                      const glm::mat4& vp, glm::vec3 eye) noexcept {
+    glm::vec3 low(std::numeric_limits<float>::max()), high(std::numeric_limits<float>::lowest());
+    const glm::vec4 a = vp * glm::vec4(origin, 1), du = vp * glm::vec4(u, 0), dv = vp * glm::vec4(v, 0);
+    for (const float x : {-1.F, 1.F}) {
+        for (const float y : {-1.F, 1.F}) {
+            // Solve for the intersection of this viewport corner ray with the
+            // quad directly in homogeneous coordinates, including near-plane crossings.
+            const glm::vec2 ray(x,y);
+            const glm::vec2 p = glm::vec2(a) - ray * a.w;
+            const glm::vec2 s = glm::vec2(du) - ray * du.w;
+            const glm::vec2 t = glm::vec2(dv) - ray * dv.w;
+            const float det = s.x * t.y - t.x * s.y;
+            if (std::abs(det) < 1.e-7F) return false;
+            const float i = (t.x * p.y - p.x * t.y) / det, j = (p.x * s.y - s.x * p.y) / det;
+            if (!(i > .00001F && i < .99999F && j > .00001F && j < .99999F)) return false;
+            const auto hit = a + i * du + j * dv;
+            const glm::vec3 p_world = origin + i * u + j * v;
+            low = glm::min(low, p_world);
+            high = glm::max(high, p_world);
+            if (!(hit.z > 0 && hit.z < hit.w &&
+                  glm::dot(planes_[4], glm::vec4(p_world, 1)) > 0)) return false;
+        }
+    }
+    auto n = glm::cross(u,v);
+    const float len = glm::length(n);
+    if (!(len > 1.e-6F)) return false;
+    n /= len;
+    if (glm::dot(n, eye - origin) < 0) n = -n;
+    // The six plane tests alone admit wide AABBs beyond the corners of a
+    // short frustum. Its eight actual corners also bound the visible world axes.
+    const auto inv_vp = glm::inverse(vp);
+    for (const float x : {-1.F, 1.F}) {
+        for (const float y : {-1.F, 1.F}) {
+            const auto near = inv_vp * glm::vec4(x,y,1,1);
+            if (!(near.w > 1.e-8F)) return false;
+            const auto p = glm::vec3(near) / near.w;
+            low = glm::min(low, p);
+            high = glm::max(high, p);
+        }
+    }
+    covered_region_ = Bounds{(low + high) * .5F, (high - low) * .5F + glm::vec3(.002F)};
+    planes_[4] = glm::vec4(n, -glm::dot(n, origin) + .001F);
+    return true;
+}
 bool ViewFrustum::intersects(const Bounds &b) const noexcept {
+    if (covered_region_ && glm::any(glm::greaterThan(glm::abs(b.center - covered_region_->center),
+                                                     b.extent + covered_region_->extent))) return false;
     for (const auto &p : planes_) {
         const float distance = glm::dot(glm::vec3(p), b.center) + p.w;
         const float radius = glm::dot(glm::abs(glm::vec3(p)), b.extent);

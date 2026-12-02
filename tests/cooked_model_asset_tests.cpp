@@ -269,6 +269,7 @@ struct Fixture {
                 {"version", 1U},
                 {"kind", "material"},
                 {"name", "Painted"},
+                {"shoe_contact_sound", "audio/wood.wav"},
                 {"pbr",
                  {
                      {"base_color", {0.2F, 0.4F, 0.8F, 0.75F}},
@@ -654,6 +655,8 @@ int main() {
         expect(
             loaded->materials.size() == 1U &&
                 loaded->materials[0U].name == "Painted" &&
+                loaded->collision.material_shoe_sounds == std::vector<std::string>{"audio/wood.wav"} &&
+                loaded->collision.triangle_materials == std::vector<std::uint32_t>{0U} &&
                 std::abs(
                     loaded->materials[0U].factors.metallic -
                     0.6F) < 0.0001F &&
@@ -1056,6 +1059,45 @@ int main() {
                one_sided_loaded->materials[0].coverage ==
                    vcr::material_coverage_alpha_blend_bit,
            "explicit double_sided false clears two-sided bit on alpha_mode blend (8)");
+
+    auto shore = create_fixture(asset_root, "tidal_shore");
+    for (const auto* response : {"sand", "swash"}) {
+        const bool sand = std::string_view(response) == "sand";
+        shore.material["tidal_surface"] = response;
+        shore.material["alpha_mode"] = sand ? "opaque" : "blend";
+        expect(write_json(shore.material_absolute, shore.material), "write tidal response");
+        const auto loaded = vcr::load_cooked_model_asset(asset_root, shore.metadata_relative);
+        expect(loaded && (loaded->materials[0].coverage &
+            (sand ? vcr::material_tidal_sand_bit : vcr::material_tidal_swash_bit)), "retain tidal response");
+        shore.material["alpha_mode"] = sand ? "blend" : "mask";
+        expect(write_json(shore.material_absolute, shore.material), "write mismatched tidal mode");
+        expect(has_error(vcr::load_cooked_model_asset(asset_root, shore.metadata_relative),
+                         vcr::CookedModelLoadErrorCode::invalid_material), "reject mismatched tidal mode");
+    }
+
+    auto stream_fixture = create_fixture(asset_root, "stream_water");
+    stream_fixture.material["stream_water"] = true;
+    stream_fixture.material["alpha_mode"] = "blend";
+    expect(write_json(stream_fixture.material_absolute, stream_fixture.material), "write unmapped stream");
+    expect(has_error(vcr::load_cooked_model_asset(asset_root, stream_fixture.metadata_relative),
+                     CookedModelLoadErrorCode::invalid_material), "stream water requires authored flow data");
+
+    stream_fixture.material["stream_bank_probes"] = true;
+    expect(write_json(asset_root / "stream_water/channel.vcrtexture.json", Json::object()) &&
+           write_json(asset_root / "stream_water/banks.vcrtexture.json", Json::object()), "write stream textures");
+    stream_fixture.material["textures"]["metallic_roughness"] = "channel.vcrtexture.json";
+    expect(write_json(stream_fixture.material_absolute, stream_fixture.material), "write unmapped bank probes");
+    expect(has_error(vcr::load_cooked_model_asset(asset_root, stream_fixture.metadata_relative),
+                     vcr::CookedModelLoadErrorCode::invalid_material), "bank probes require an atlas");
+    stream_fixture.material["textures"]["base_color"] = "banks.vcrtexture.json";
+    expect(write_json(stream_fixture.material_absolute, stream_fixture.material), "write stream bank probes");
+    const auto bank_stream = vcr::load_cooked_model_asset(asset_root, stream_fixture.metadata_relative);
+    expect(bank_stream && (bank_stream->materials[0].coverage & vcr::material_stream_bank_probes_bit),
+           "retain bank reflection atlas on stream");
+    stream_fixture.material["stream_water"] = false;
+    expect(write_json(stream_fixture.material_absolute, stream_fixture.material), "write probes on a non-stream");
+    expect(has_error(vcr::load_cooked_model_asset(asset_root, stream_fixture.metadata_relative),
+                     vcr::CookedModelLoadErrorCode::invalid_material), "bank probes require stream water");
 
     auto bad_alpha_mode = create_fixture(asset_root, "bad_alpha_mode");
     bad_alpha_mode.material["alpha_mode"] = "dither";

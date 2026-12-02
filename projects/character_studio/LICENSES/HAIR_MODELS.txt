@@ -1,0 +1,13 @@
+Character Studio's fitted hair library uses the MakeHuman system assets bob01,
+ponytail01, short01 and short04. The original surfaces, bindings and fiber
+textures are CC0 1.0 (public domain dedication).
+https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Source archive: makehuman_system_assets_cc0.zip
+SHA-256: b542127a8e25547c7c29c19f2d1d2adb9a664c80396ecd694095dbc8028a0107
+
+Original notices identify Data Collection AB, Joel Palmius and Jonas Hauquier.
+Character Studio fits these surfaces to its base bodies, evaluates Blender
+modifiers, and adds curved volume layers, crest guides and silhouette fibers.
+See scripts/bake_hair_styles.py for the complete reproducible conversion.

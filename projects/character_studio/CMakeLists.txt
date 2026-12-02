@@ -22,6 +22,8 @@ endif()
 add_library(character_studio_authoring STATIC
     src/character_ai_bridge.cpp
     src/character_hair_motion.cpp
+    src/character_game_mesh.cpp
+    src/character_blender_hair.cpp
     src/character_package.cpp
     src/character_paint_projection.cpp
     src/character_strand_groom.cpp

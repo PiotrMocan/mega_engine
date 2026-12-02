@@ -61,10 +61,10 @@ struct BotanicalPhotoSample final {
     }
 };
 
-// Indices 0..4 correspond to styles 1..5 in bark_style_to_token / foliage_style_to_token.
+// Explicit recipe styles are one based. Zero selects the species default.
 struct BotanicalTextureLibrary final {
-    std::array<BotanicalPhotoSample, 5U> barks{};
-    std::array<BotanicalPhotoSample, 5U> foliages{};
+    std::array<BotanicalPhotoSample, 6U> barks{};
+    std::array<BotanicalPhotoSample, 13U> foliages{};
 };
 
 [[nodiscard]] std::filesystem::path find_vegetation_library_file(const std::string_view filename) {
@@ -175,6 +175,15 @@ struct BotanicalTextureLibrary final {
         lib.foliages[2] = load_botanical_png("foliage_shrub.png", true);
         lib.foliages[3] = load_botanical_png("foliage_conifer.png", true);
         lib.foliages[4] = load_botanical_png("foliage_palm.png", true);
+        lib.foliages[5] = load_botanical_png("foliage_tree_fern.png", true);
+        lib.foliages[6] = load_botanical_png("foliage_alocasia.png", true);
+        lib.foliages[7] = load_botanical_png("foliage_sword_fern.png", true);
+        lib.foliages[8] = load_botanical_png("foliage_maidenhair.png", true);
+        lib.foliages[9] = load_botanical_png("foliage_fig_spray.png", true);
+        lib.foliages[10] = load_botanical_png("foliage_nest_fern.png", true);
+        lib.barks[5] = load_botanical_png("bark_strangler.png", false);
+        lib.foliages[11] = load_botanical_png("foliage_windward_palm.png", true);
+        lib.foliages[12] = load_botanical_png("foliage_lace_cyathea.png", true);
         return lib;
     }();
     return kLibrary;
@@ -540,7 +549,7 @@ enum class BotanicalSpecies : std::uint8_t {
 [[nodiscard]] std::size_t resolve_bark_style(
     const VegetationRecipe& recipe,
     const BotanicalSpecies species) noexcept {
-    if (recipe.bark_style >= 1U && recipe.bark_style <= 5U) {
+    if (recipe.bark_style >= 1U && recipe.bark_style <= 6U) {
         return static_cast<std::size_t>(recipe.bark_style - 1U);
     }
     switch (species) {
@@ -569,7 +578,7 @@ enum class BotanicalSpecies : std::uint8_t {
 [[nodiscard]] std::size_t resolve_foliage_style(
     const VegetationRecipe& recipe,
     const BotanicalSpecies species) noexcept {
-    if (recipe.foliage_style >= 1U && recipe.foliage_style <= 5U) {
+    if (recipe.foliage_style >= 1U && recipe.foliage_style <= 13U) {
         return static_cast<std::size_t>(recipe.foliage_style - 1U);
     }
     switch (species) {
@@ -981,7 +990,10 @@ struct FoliageClusterSpec {
     float dryness = 0.0F;
     bool is_dry_skirt = false;
     bool is_palm_frond = false;
+    bool divided_frond = false;
     bool is_ribbon_frond = false;
+    float tip_twist = 0.0F;
+    float side_curve = 0.0F;
     float frond_arch = 0.55F;
     std::uint32_t ribbon_segs = 5U;
     std::uint32_t card_cols = 2U;
@@ -1189,6 +1201,60 @@ void build_tile_palette(
     };
 }
 
+// Split the photographed blade along its lateral veins. Each strip stays attached
+// to the rachis, while the free edges can twist away from their neighbours.
+void append_divided_frond_wings(
+    MeshAccumulator& mesh, const FoliageClusterSpec& spec, const AtlasTileUv& tile,
+    const std::span<const glm::vec3> spine, const std::span<const glm::vec3> axes,
+    const std::span<const glm::vec3> sides, const std::span<const glm::vec3> ups,
+    const float width, const std::uint32_t lod) {
+    const std::uint32_t bands = lod == 0U ? 20U : 10U;
+    const auto segments = static_cast<std::uint32_t>(spine.size() - 1U);
+    for (std::uint32_t side = 0; side < 2U; ++side) {
+        const float sign = side == 0U ? -1.0F : 1.0F;
+        for (std::uint32_t band = 0; band < bands; ++band) {
+            const float mid = (static_cast<float>(band) + 0.5F) / static_cast<float>(bands);
+            const float phase = mid * 39.0F + spec.roll_angle * 11.0F + sign * 2.3F;
+            const float twist = std::sin(phase) * 0.21F + std::sin(phase * 0.43F) * 0.14F;
+            const auto first = static_cast<std::uint32_t>(mesh.vertices.size());
+            for (std::uint32_t edge = 0; edge < 2U; ++edge) {
+                const float boundary = static_cast<float>(band + edge) / static_cast<float>(bands);
+                for (const float lateral : {0.0F, 0.46F, 1.0F}) {
+                    // UV and geometry share the same swept boundary at the base of each lobe.
+                    const float along = boundary + 0.085F * lateral * std::sin(boundary * kPi);
+                    const float q = std::clamp(along, 0.0F, 1.0F) * static_cast<float>(segments);
+                    const auto j = std::min(static_cast<std::uint32_t>(q), segments - 1U);
+                    const float f = q - static_cast<float>(j);
+                    const glm::vec3 root = glm::mix(spine[j], spine[j + 1U], f);
+                    const glm::vec3 along_axis = safe_normalize(glm::mix(axes[j], axes[j + 1U], f), axes[j]);
+                    const glm::vec3 outside = safe_normalize(glm::mix(sides[j], sides[j + 1U], f), sides[j]) * sign;
+                    const glm::vec3 up = safe_normalize(glm::cross(outside * sign, along_axis), ups[j]);
+                    const float offset = width * lateral;
+                    const float curl = (spec.is_dry_skirt ? -0.59F : -0.22F) + twist;
+                    const float fold = (0.42F + 2.0F * curl * lateral) + twist * (edge ? 0.45F : -0.45F);
+                    const glm::vec3 point = root + outside * offset +
+                        up * (offset * (0.42F + curl * lateral + twist * (edge ? 0.45F : -0.45F)));
+                    const glm::vec3 normal = safe_normalize(up - outside * fold, up);
+                    const glm::vec2 uv(glm::mix(tile.u0, tile.u1, along),
+                        glm::mix(tile.v_base, tile.v_tip, 0.5F + sign * lateral * 0.5F));
+                    static_cast<void>(mesh.add_vertex(point, normal, uv,
+                                                     compute_tangent_from_normal(normal, along_axis)));
+                }
+            }
+            for (std::uint32_t k = 0; k < 2U; ++k) {
+                const auto a = first + k, b = a + 1U, c = a + 3U, d = c + 1U;
+                if (side == 0U) {
+                    mesh.add_triangle_ccw(a, c, b);
+                    mesh.add_triangle_ccw(b, c, d);
+                } else {
+                    mesh.add_triangle_ccw(a, b, c);
+                    mesh.add_triangle_ccw(b, d, c);
+                }
+            }
+        }
+    }
+}
+
 void append_palm_frond_geometry(
     MeshAccumulator& foliage_mesh,
     const FoliageClusterSpec& spec,
@@ -1248,77 +1314,82 @@ void append_palm_frond_geometry(
         return safe_normalize(glm::mix(local_n, out, std::min(spec.spherize_weight, 0.50F)), local_n);
     };
 
-    // Articulated V-dihedral pinnate wing surface
-    const std::uint32_t cross_pts = detailed_profile ? 5U : 3U;
-    const std::uint32_t base_v = static_cast<std::uint32_t>(foliage_mesh.vertices.size());
+    if (spec.divided_frond && detailed_profile) {
+        append_divided_frond_wings(foliage_mesh, spec, tile_uv, spine_pts, spine_tan, side_dirs, up_dirs,
+                                  max_half_w, lod);
+    } else {
+        // Articulated V-dihedral pinnate wing surface
+        const std::uint32_t cross_pts = detailed_profile ? 5U : 3U;
+        const std::uint32_t base_v = static_cast<std::uint32_t>(foliage_mesh.vertices.size());
 
-    for (std::uint32_t i = 0U; i <= segs; ++i) {
-        const float t = static_cast<float>(i) / static_cast<float>(segs);
-        const float env = (t < 0.08F)
-            ? (0.14F + 0.86F * (t / 0.08F))
-            : std::max(0.06F, std::sin(std::pow((t - 0.04F) / 0.96F, 0.82F) * kPi));
-        const float w = max_half_w * env;
-        const float mid_lift = w * (spec.is_dry_skirt ? 0.08F : 0.22F) * (1.0F - 0.35F * t);
-        const float edge_drop = w * (spec.is_dry_skirt ? 0.26F : 0.14F) * (0.25F + 0.75F * t);
+        for (std::uint32_t i = 0U; i <= segs; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(segs);
+            const float env = (t < 0.08F)
+                ? (0.14F + 0.86F * (t / 0.08F))
+                : std::max(0.06F, std::sin(std::pow((t - 0.04F) / 0.96F, 0.82F) * kPi));
+            const float w = spec.divided_frond ? max_half_w : max_half_w * env;
+            const float mid_lift = w * (spec.is_dry_skirt ? 0.08F : 0.22F) * (1.0F - 0.35F * t);
+            const float edge_drop = w * (spec.is_dry_skirt ? 0.26F : 0.14F) * (0.25F + 0.75F * t);
 
-        const glm::vec3 c_pos = spine_pts[i];
-        const glm::vec3 s_dir = side_dirs[i];
-        const glm::vec3 u_dir = up_dirs[i];
-        const glm::vec3 tang_along = spine_tan[i];
+            const glm::vec3 c_pos = spine_pts[i];
+            const glm::vec3 s_dir = side_dirs[i];
+            const glm::vec3 u_dir = up_dirs[i];
+            const glm::vec3 tang_along = spine_tan[i];
 
-        if (detailed_profile) {
-            const std::array<glm::vec3, 5U> pts{
-                c_pos - s_dir * w + u_dir * (mid_lift - edge_drop),
-                c_pos - s_dir * (w * 0.45F) + u_dir * mid_lift,
-                c_pos,
-                c_pos + s_dir * (w * 0.45F) + u_dir * mid_lift,
-                c_pos + s_dir * w + u_dir * (mid_lift - edge_drop),
-            };
-            const std::array<float, 5U> slat{0.02F, 0.27F, 0.50F, 0.73F, 0.98F};
-            const std::array<glm::vec3, 5U> n_local{
-                safe_normalize(u_dir - s_dir * 0.42F, u_dir),
-                safe_normalize(u_dir - s_dir * 0.16F, u_dir),
-                u_dir,
-                safe_normalize(u_dir + s_dir * 0.16F, u_dir),
-                safe_normalize(u_dir + s_dir * 0.42F, u_dir),
-            };
-            for (std::size_t k = 0U; k < 5U; ++k) {
-                const glm::vec3 nrm = spherized_normal(pts[k], n_local[k]);
-                static_cast<void>(foliage_mesh.add_vertex(
-                    pts[k],
-                    nrm,
-                    frond_uv(t, slat[k]),
-                    compute_tangent_from_normal(nrm, tang_along)));
-            }
-        } else {
-            const std::array<glm::vec3, 3U> pts{
-                c_pos - s_dir * w + u_dir * (mid_lift - edge_drop),
-                c_pos,
-                c_pos + s_dir * w + u_dir * (mid_lift - edge_drop),
-            };
-            const std::array<float, 3U> slat{0.02F, 0.50F, 0.98F};
-            const std::array<glm::vec3, 3U> n_local{
-                safe_normalize(u_dir - s_dir * 0.30F, u_dir),
-                u_dir,
-                safe_normalize(u_dir + s_dir * 0.30F, u_dir),
-            };
-            for (std::size_t k = 0U; k < 3U; ++k) {
-                const glm::vec3 nrm = spherized_normal(pts[k], n_local[k]);
-                static_cast<void>(foliage_mesh.add_vertex(
-                    pts[k],
-                    nrm,
-                    frond_uv(t, slat[k]),
-                    compute_tangent_from_normal(nrm, tang_along)));
+            if (detailed_profile) {
+                const std::array<glm::vec3, 5U> pts{
+                    c_pos - s_dir * w + u_dir * (mid_lift - edge_drop),
+                    c_pos - s_dir * (w * 0.45F) + u_dir * mid_lift,
+                    c_pos,
+                    c_pos + s_dir * (w * 0.45F) + u_dir * mid_lift,
+                    c_pos + s_dir * w + u_dir * (mid_lift - edge_drop),
+                };
+                const std::array<float, 5U> slat{0.02F, 0.27F, 0.50F, 0.73F, 0.98F};
+                const std::array<glm::vec3, 5U> n_local{
+                    safe_normalize(u_dir - s_dir * 0.42F, u_dir),
+                    safe_normalize(u_dir - s_dir * 0.16F, u_dir),
+                    u_dir,
+                    safe_normalize(u_dir + s_dir * 0.16F, u_dir),
+                    safe_normalize(u_dir + s_dir * 0.42F, u_dir),
+                };
+                for (std::size_t k = 0U; k < 5U; ++k) {
+                    const glm::vec3 nrm = spherized_normal(pts[k], n_local[k]);
+                    static_cast<void>(foliage_mesh.add_vertex(
+                        pts[k],
+                        nrm,
+                        frond_uv(t, slat[k]),
+                        compute_tangent_from_normal(nrm, tang_along)));
+                }
+            } else {
+                const std::array<glm::vec3, 3U> pts{
+                    c_pos - s_dir * w + u_dir * (mid_lift - edge_drop),
+                    c_pos,
+                    c_pos + s_dir * w + u_dir * (mid_lift - edge_drop),
+                };
+                const std::array<float, 3U> slat{0.02F, 0.50F, 0.98F};
+                const std::array<glm::vec3, 3U> n_local{
+                    safe_normalize(u_dir - s_dir * 0.30F, u_dir),
+                    u_dir,
+                    safe_normalize(u_dir + s_dir * 0.30F, u_dir),
+                };
+                for (std::size_t k = 0U; k < 3U; ++k) {
+                    const glm::vec3 nrm = spherized_normal(pts[k], n_local[k]);
+                    static_cast<void>(foliage_mesh.add_vertex(
+                        pts[k],
+                        nrm,
+                        frond_uv(t, slat[k]),
+                        compute_tangent_from_normal(nrm, tang_along)));
+                }
             }
         }
-    }
 
-    for (std::uint32_t i = 0U; i < segs; ++i) {
-        const std::uint32_t r0 = base_v + i * cross_pts;
-        const std::uint32_t r1 = r0 + cross_pts;
-        for (std::uint32_t k = 0U; k + 1U < cross_pts; ++k) {
-            foliage_mesh.add_triangle_ccw(r0 + k, r0 + k + 1U, r1 + k + 1U);
-            foliage_mesh.add_triangle_ccw(r0 + k, r1 + k + 1U, r1 + k);
+        for (std::uint32_t i = 0U; i < segs; ++i) {
+            const std::uint32_t r0 = base_v + i * cross_pts;
+            const std::uint32_t r1 = r0 + cross_pts;
+            for (std::uint32_t k = 0U; k + 1U < cross_pts; ++k) {
+                foliage_mesh.add_triangle_ccw(r0 + k, r0 + k + 1U, r1 + k + 1U);
+                foliage_mesh.add_triangle_ccw(r0 + k, r1 + k + 1U, r1 + k);
+            }
         }
     }
 
@@ -1350,7 +1421,7 @@ void append_palm_frond_geometry(
     }
 
     // 3D breakout hero pinnae plumes lifting/drooping off the main wing plane on LOD0..LOD1
-    const std::uint32_t breakout_count = (lod == 0U) ? 6U : ((lod == 1U) ? 2U : 0U);
+    const std::uint32_t breakout_count = spec.divided_frond ? 0U : (lod == 0U) ? 6U : ((lod == 1U) ? 2U : 0U);
     for (std::uint32_t b = 0U; b < breakout_count; ++b) {
         const float bt0 = 0.20F + 0.54F * (static_cast<float>(b) / static_cast<float>(breakout_count));
         const float bt1 = std::min(0.95F, bt0 + 0.19F);
@@ -1428,8 +1499,10 @@ void append_foliage_cluster_geometry(
             if (i > 0U) {
                 pt.y = std::max(0.015F * std::min(1.0F, t * 2.0F), pt.y);
             }
-            pts[i] = pt;
-            sides[i] = rolled_side;
+            pts[i] = pt + side * (spec.side_curve * len * t * t);
+            const float twist = spec.roll_angle + spec.tip_twist * t * t;
+            sides[i] = spec.tip_twist == 0.0F ? rolled_side
+                : side * std::cos(twist) + glm::cross(fwd, side) * std::sin(twist);
             hws[i] = hw * (1.0F - 0.12F * t * t);
         }
         foliage_mesh.append_curved_ribbon(
@@ -2902,6 +2975,16 @@ void add_branch_segment_recursive(
     }
     bark_mesh.append_tube_strip(pts, rads, ring_segments, 1.4F, 0.0F, 0.0F, 0.0F, 5U, 1.0F);
 
+    if (recipe.buttress_reach_meters > 0.0F && level == 1U && lod <= 2U) {
+        const glm::vec3 anchor = pts[spine_steps * 2U / 3U];
+        const float drop = anchor.y * (0.55F + 0.28F * std::sin(twist_phase));
+        const glm::vec3 down(0.0F, -drop, 0.0F);
+        const std::array positions{anchor, anchor + down * 0.24F + sway_a * 0.12F,
+            anchor + down * 0.66F - sway_a * 0.15F, anchor + down};
+        const float radius = std::min(0.11F, start_radius * 0.20F);
+        const std::array radii{radius, radius * 0.72F, radius * 0.40F, radius * 0.09F};
+        bark_mesh.append_tube_strip(positions, radii, lod == 0U ? 6U : 4U, 1.4F);
+    }
     if (level < max_levels) {
         const std::uint32_t child_count = (level == 1U)
             ? ((lod >= 2U) ? 2U : (species == BotanicalSpecies::ancient_oak ? 4U : 3U))
@@ -2996,6 +3079,104 @@ void add_branch_segment_recursive(
     }
 }
 
+// Ribbon-like roots merge into the trunk and descend below the soil at their tips.
+// Each ridge has a rounded crest and two different facing normals in grazing light.
+void append_buttress_roots(MeshAccumulator& mesh, const VegetationRecipe& recipe, std::uint32_t lod) {
+    Pcg32 roots(recipe.seed ^ 0x74b13aU);
+    const std::uint32_t sections = lod < 2U ? 9U : (lod < 4U ? 5U : 3U);
+    const float radius = recipe.trunk_radius_meters;
+    for (std::uint32_t root = 0; root < 7; ++root) {
+        const float angle = static_cast<float>(root) * (kTwoPi / 7.0F) + roots.range(-0.17F, 0.17F);
+        const glm::vec3 along(std::cos(angle), 0.0F, std::sin(angle));
+        const glm::vec3 side(-along.z, 0.0F, along.x);
+        const float reach = recipe.buttress_reach_meters * roots.range(0.75F, 1.18F);
+        const float shoulder = std::min(recipe.height_meters * 0.28F, reach * roots.range(0.64F, 0.95F));
+        const float bend = roots.range(-0.18F, 0.18F) * reach;
+        const auto base = static_cast<std::uint32_t>(mesh.vertices.size());
+        for (std::uint32_t i = 0; i <= sections; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(sections);
+            const float u = 1.0F - t;
+            const glm::vec3 center = along * (radius * 0.48F + t * reach) + side * (std::sin(t * kPi) * bend);
+            const float height = shoulder * u * u + radius * 0.12F * u;
+            const float width = radius * (0.03F + 0.54F * u);
+            for (int j = -2; j <= 2; ++j) {
+                const float v = static_cast<float>(j) * 0.5F;
+                const float y = height * (1.0F - v * v) - 0.07F;
+                const glm::vec3 n = safe_normalize(side * (2.0F * v * height) +
+                    glm::vec3(0.0F, width, 0.0F) + along * (2.0F * shoulder * u * width / reach),
+                    glm::vec3(0,1,0));
+                static_cast<void>(mesh.add_vertex(center + side * (width * v) + glm::vec3(0,y,0),
+                    n, {t * reach * 0.7F, (y + width * v) * 0.9F}, compute_tangent_from_normal(n, along)));
+            }
+            if (i == 0) continue;
+            const auto row = base + (i - 1U) * 5U;
+            for (std::uint32_t j = 0; j < 4; ++j) {
+                mesh.add_triangle_ccw(row+j, row+j+1U, row+j+6U);
+                mesh.add_triangle_ccw(row+j, row+j+6U, row+j+5U);
+            }
+        }
+    }
+}
+
+// One continuous Bezier centreline defines the wood and every child socket.
+// Sampling fewer rings at distance cannot move the parent or reseed its children.
+void append_forked_limb(MeshAccumulator& bark, std::vector<FoliageClusterSpec>& leaves,
+    const VegetationRecipe& r, BotanicalSpecies species, std::uint32_t lod, std::uint32_t depth,
+    std::uint32_t seed, glm::vec3 base, glm::vec3 heading, float length, float radius) {
+    Pcg32 rng(seed);
+    const glm::vec3 up(0,1,0);
+    const glm::vec3 side = safe_normalize(glm::cross(heading, up), glm::vec3(1,0,0));
+    const float bend = r.fork_asymmetry * rng.range(-0.39F, 0.39F);
+    const glm::vec3 p1 = base + length * (0.28F * heading + up * 0.13F);
+    const glm::vec3 p2 = base + length * (0.71F * heading + side * bend - up * (0.08F + r.branch_droop * 0.18F));
+    const glm::vec3 end = base + length * (heading + side * (0.65F * bend) + up * rng.range(0.02F,0.30F));
+    const auto point = [&](float t) {
+        const float s = 1.0F - t;
+        return s*s*s*base + 3.0F*s*s*t*p1 + 3.0F*s*t*t*p2 + t*t*t*end;
+    };
+    const bool terminal = depth + 1U >= r.branch_levels;
+    const std::uint32_t steps = std::max(2U, 8U - lod - std::min(depth, 2U));
+    const std::uint32_t sides = std::max(3U, 10U - lod - std::min(depth * 2U, 4U));
+    if (depth == 0U || lod + depth <= 5U) {
+        std::array<glm::vec3,9> points{};
+        std::array<float,9> radii{};
+        for (std::uint32_t j=0; j<=steps; ++j) {
+            const float t = static_cast<float>(j) / static_cast<float>(steps);
+            points[j] = point(t);
+            radii[j] = radius * (1.0F - t * (terminal ? 0.94F : 0.69F) + 0.22F * std::exp(-14.0F*t));
+        }
+        bark.append_tube_strip(std::span(points).first(steps+1U), std::span(radii).first(steps+1U), sides, 1.1F);
+    }
+    if (!terminal) {
+        const std::uint32_t count = depth == 0U ? 3U : 2U;
+        for (std::uint32_t j=0; j<count; ++j) {
+            const float t = (static_cast<float>(j)+1.0F)/(static_cast<float>(count)+0.25F) + rng.range(-.045F,.045F);
+            const glm::vec3 tangent = safe_normalize(point(t+.015F)-point(t-.015F), heading);
+            const glm::vec3 sideways = safe_normalize(glm::cross(tangent, up), side);
+            const float spread = rng.range(.57F,1.22F) * r.branch_spread * (j%2U == 0U ? 1.0F : -1.0F);
+            const glm::vec3 dir = safe_normalize(tangent*.70F + sideways*spread + up*rng.range(.10F,.60F), tangent);
+            const float child_length = length * rng.range(.48F,.73F);
+            append_forked_limb(bark, leaves, r, species, lod, depth+1, rng.next_u32(), point(t), dir,
+                child_length, radius * (1.0F - .65F*t) * .67F);
+        }
+    }
+    if (depth == 0U && r.buttress_reach_meters > 0.0F && lod <= 2U) {
+        const auto socket = point(.67F);
+        const float drop = socket.y * rng.range(.40F,.91F);
+        const std::array roots{socket, socket - up*drop*.34F + side*.13F, socket-up*drop*.73F-side*.10F, socket-up*drop};
+        const std::array widths{radius*.19F,radius*.107F,radius*.066F,radius*.013F};
+        bark.append_tube_strip(roots,widths,lod == 0 ? 6U : 4U,1.0F);
+    }
+    // Coarse crown cards are selected from LOD0 after the bark pass.
+    if (lod == 0U && (terminal || depth > 0U) && r.foliage_mode != VegetationFoliageMode::bare) {
+        const float density = r.foliage_density * (r.foliage_mode == VegetationFoliageMode::sparse ? .44F : 1.0F);
+        const auto cards = static_cast<std::uint32_t>(std::max(1.0F,std::round((terminal ? 13.0F : 6.0F)*density)));
+        const float leaf_size = (.26F+.074F*r.canopy_radius_meters)*r.cluster_scale;
+        add_canopy_cloud_cards(leaves,rng,r,species,point(.87F),1.45F*leaf_size,.66F*leaf_size,
+            leaf_size,1.39F,cards,lod,r.height_meters,r.canopy_radius_meters,false);
+    }
+}
+
 void build_broadleaf_tree_lod(
     const VegetationRecipe& recipe,
     const std::uint32_t lod,
@@ -3032,6 +3213,28 @@ void build_broadleaf_tree_lod(
         trunk_rad[i] = recipe.trunk_radius_meters * (std::max(0.18F, 1.0F - 0.72F * t) + flare);
     }
     bark_mesh.append_tube_strip(trunk_pts, trunk_rad, kTrunkSegs[lod], 1.4F, 0.0F, 0.0F, buttress_amp, 5U, 2.0F);
+
+    if (recipe.buttress_reach_meters > 0.0F) append_buttress_roots(bark_mesh, recipe, lod);
+
+    if (recipe.fork_asymmetry > 0.0F) {
+        for (std::uint32_t b=0; b<recipe.primary_branches; ++b) {
+            Pcg32 branch(recipe.seed * 17U + b * 104729U);
+            const float progress = static_cast<float>(b) / static_cast<float>(recipe.primary_branches-1U);
+            const float t = .34F + .65F*progress;
+            const float y = t*main_height;
+            const float bend = recipe.trunk_curve*.48F*std::sin(t*kPi) + recipe.trunk_lean*.62F*t*t;
+            const float wiggle = species == BotanicalSpecies::ancient_oak ? .14F*std::sin(t*kTwoPi*1.3F) : 0.0F;
+            const glm::vec3 base(lean_dir.x*bend-lean_dir.z*wiggle, y, lean_dir.z*bend+lean_dir.x*wiggle);
+            const float az = b*2.3999632F + lean_angle + branch.range(-.56F,.56F)*recipe.fork_asymmetry;
+            const glm::vec3 dir = safe_normalize(glm::vec3(std::cos(az)*recipe.branch_spread,
+                .24F+progress*.58F+branch.range(-.08F,.38F), std::sin(az)*recipe.branch_spread), lean_dir);
+            const float reach = recipe.canopy_radius_meters * (1.06F-.20F*progress) *
+                (1.0F+recipe.fork_asymmetry*branch.range(-.27F,.36F));
+            const float radius = recipe.trunk_radius_meters*(.74F-.40F*progress);
+            append_forked_limb(bark_mesh,out_clusters,recipe,species,lod,0U,branch.next_u32(),base,dir,reach,radius);
+        }
+        return;
+    }
 
     // Occasional twin sister leader on silver birch for authentic multi-stem clump silhouette
     if (species == BotanicalSpecies::silver_birch && (recipe.seed % 2U == 0U) && lod <= 2U) {
@@ -3441,7 +3644,7 @@ void build_palm_tree_lod(
             bark_mesh.append_tube_strip(shaft_pts, shaft_rad, c_segs, 1.5F, 0.04F, 4.0F, 0.0F, 5U, 1.0F);
         }
 
-        if (lod <= 1U && recipe.foliage_mode != VegetationFoliageMode::bare) {
+        if (lod <= 1U && recipe.foliage_style != 6U && recipe.foliage_style != 13U && recipe.foliage_mode != VegetationFoliageMode::bare) {
             const std::uint32_t nut_count = is_date ? 3U : 5U;
             const std::uint32_t ov_steps = (lod == 0U) ? 5U : 4U;
             const std::uint32_t ov_segs = (lod == 0U) ? 7U : 5U;
@@ -3474,9 +3677,19 @@ void build_palm_tree_lod(
     const float lod_boost = (lod == 0U) ? 1.0F : ((lod == 1U) ? 1.12F : ((lod == 2U) ? 1.26F : 1.42F));
 
     // 5-tier golden-angle phyllotactic palm crown (dry skirt -> lower -> mid -> fountain -> central spear)
+    const bool divided = recipe.foliage_style == 6U || recipe.foliage_style == 12U || recipe.foliage_style == 13U;
+    const auto full_count = std::clamp(static_cast<std::uint32_t>(std::lround(
+        static_cast<float>(recipe.frond_count) * spare_mul)), 6U, 44U);
+    const auto full_skirt = static_cast<std::uint32_t>(std::lround(
+        static_cast<float>(full_count) * std::clamp(recipe.dry_skirt_ratio, 0.0F, 0.65F)));
     for (std::uint32_t f = 0U; f < active_fronds; ++f) {
-        const bool is_skirt = f < skirt_count;
-        const float az = (static_cast<float>(f) * 2.3999632F) + rng.range(-0.10F, 0.10F);
+        // Sample the same full crown at all six footprints, retaining upper and lower tiers.
+        const auto socket = divided ? (f * (full_count - 1U) + (active_fronds - 1U) / 2U) / (active_fronds - 1U) : f;
+        const auto skirt = divided ? full_skirt : skirt_count;
+        Pcg32 socket_rng(recipe.seed ^ ((socket + 1U) * 2654435761U));
+        auto& appearance_rng = divided ? socket_rng : rng;
+        const bool is_skirt = socket < skirt;
+        const float az = (static_cast<float>(socket) * 2.3999632F) + appearance_rng.range(-0.10F, 0.10F);
         const glm::vec3 horiz = basis_x * std::cos(az) + basis_z * std::sin(az);
 
         float pitch_sin = 0.25F;
@@ -3486,39 +3699,39 @@ void build_palm_tree_lod(
         float y_off = 0.16F;
 
         if (is_skirt) {
-            pitch_sin = rng.range(-0.62F, -0.32F);
-            len_mul = rng.range(0.76F, 0.90F);
+            pitch_sin = appearance_rng.range(-0.62F, -0.32F);
+            len_mul = appearance_rng.range(0.76F, 0.90F);
             arch_mul = 1.35F;
             h_eval = 0.20F;
             y_off = -0.14F;
         } else {
-            const float live_t = static_cast<float>(f - skirt_count) /
-                static_cast<float>(std::max(1U, active_fronds - skirt_count));
+            const float live_t = static_cast<float>(socket - skirt) /
+                static_cast<float>(std::max(1U, (divided ? full_count : active_fronds) - skirt));
             if (live_t < 0.32F) {
                 // Tier 1: Wide spreading lower mature fronds
-                pitch_sin = rng.range(0.02F, 0.18F);
-                len_mul = rng.range(1.00F, 1.12F);
+                pitch_sin = appearance_rng.range(0.02F, 0.18F);
+                len_mul = appearance_rng.range(1.00F, 1.12F);
                 arch_mul = 1.18F;
                 h_eval = 0.62F;
                 y_off = 0.06F;
             } else if (live_t < 0.68F) {
                 // Tier 2: Prime arched mid canopy
-                pitch_sin = rng.range(0.24F, 0.46F);
-                len_mul = rng.range(1.02F, 1.14F);
+                pitch_sin = appearance_rng.range(0.24F, 0.46F);
+                len_mul = appearance_rng.range(1.02F, 1.14F);
                 arch_mul = 1.02F;
                 h_eval = 0.84F;
                 y_off = 0.18F;
             } else if (live_t < 0.88F) {
                 // Tier 3: Rising fountain crown tier
-                pitch_sin = rng.range(0.54F, 0.78F);
-                len_mul = rng.range(0.88F, 0.98F);
+                pitch_sin = appearance_rng.range(0.54F, 0.78F);
+                len_mul = appearance_rng.range(0.88F, 0.98F);
                 arch_mul = 0.82F;
                 h_eval = 0.95F;
                 y_off = 0.26F;
             } else {
                 // Tier 4: Central emerging spear shoots
-                pitch_sin = rng.range(0.85F, 1.18F);
-                len_mul = rng.range(0.58F, 0.74F);
+                pitch_sin = appearance_rng.range(0.85F, 1.18F);
+                len_mul = appearance_rng.range(0.58F, 0.74F);
                 arch_mul = 0.45F;
                 h_eval = 1.0F;
                 y_off = 0.32F;
@@ -3530,7 +3743,7 @@ void build_palm_tree_lod(
         const glm::vec3 launch_dir = safe_normalize(horiz + crown_up * pitch_sin, horiz);
         const glm::vec3 sample_mid = origin + launch_dir * (recipe.canopy_radius_meters * 0.55F);
         const EvaluatedClusterAppearance app = evaluate_cluster_appearance(
-            recipe, sample_mid, h_eval, 0.88F, rng.next_01(), is_skirt);
+            recipe, sample_mid, h_eval, 0.88F, appearance_rng.next_01(), is_skirt);
 
         if (!app.pruned) {
             FoliageClusterSpec spec{};
@@ -3540,13 +3753,14 @@ void build_palm_tree_lod(
             spec.up_hint = crown_up;
             spec.half_extent = recipe.canopy_radius_meters * 0.48F * recipe.cluster_scale * lod_boost;
             spec.length_ratio = len_mul * (is_date ? 1.08F : 1.02F);
-            spec.roll_angle = rng.range(-0.34F, 0.34F);
+            spec.roll_angle = appearance_rng.range(-0.34F, 0.34F);
             spec.spherize_weight = 0.55F;
             spec.color_srgb = app.color_srgb;
             spec.ao_factor = app.ao;
             spec.dryness = app.dryness;
             spec.is_dry_skirt = is_skirt;
             spec.is_palm_frond = true;
+            spec.divided_frond = divided;
             spec.frond_arch = recipe.frond_arch * arch_mul;
             out_clusters.push_back(spec);
         }
@@ -3651,6 +3865,78 @@ void build_bush_lod(
     }
 }
 
+void build_rhizome_fern(const VegetationRecipe& r, std::uint32_t lod, MeshAccumulator& bark,
+    std::vector<FoliageClusterSpec>& leaves) {
+    const bool nest = r.foliage_style == 11U;
+    const bool maidenhair = r.foliage_style == 9U;
+    constexpr std::array<float,6> keep{1.0F,.73F,.53F,.36F,.24F,.15F};
+    constexpr std::array<std::uint32_t,6> rings{8,6,4,3,2,1};
+    const float density = r.foliage_density * (r.foliage_mode == VegetationFoliageMode::sparse ? .55F : 1.0F);
+    const auto count = std::clamp(static_cast<std::uint32_t>(std::round(r.frond_count * density * keep[lod])), 3U, 128U);
+    const float h = r.height_meters, width = r.canopy_radius_meters;
+    for (std::uint32_t i=0; i<count; ++i) {
+        Pcg32 rng(r.seed + i*2654435761U);
+        // The first N fronds retain the same anchors, ages and orientation at every level.
+        const float az = 2.3999632F * static_cast<float>(i) + rng.range(-.31F,.31F);
+        const glm::vec3 outward(std::cos(az),0,std::sin(az)), up(0,1,0);
+        const float age = rng.range(.10F,1.0F);
+        glm::vec3 base = outward * (width * .036F);
+        if (!nest) {
+            const float shoot = static_cast<float>(i%3U)-1.0F;
+            base += width*glm::vec3(.25F*shoot,0,.12F*shoot*shoot);
+        }
+        const float pitch = (nest ? 1.95F : maidenhair ? 1.15F : 1.46F) - age*(nest ? .92F : .85F);
+        const auto dir = safe_normalize(outward+up*pitch,up);
+        const float length = h*(.64F+.59F*age)*rng.range(.88F,1.14F);
+        const float stalk = length*(maidenhair ? .27F : nest ? .035F : .10F);
+        const auto socket = base + dir*stalk + up*.045F*h;
+        if (lod <= 2U || r.foliage_mode == VegetationFoliageMode::bare) {
+            const std::array pts{base,glm::mix(base,socket,.58F)+up*.022F*h,socket};
+            const float stipe = h*(nest ? .019F : maidenhair ? .006F : .010F);
+            const std::array radii{stipe,stipe*.74F,stipe*.35F};
+            bark.append_tube_strip(pts,radii,lod==0U ? 5U : 3U,1.0F);
+        }
+        if (r.foliage_mode == VegetationFoliageMode::bare) continue;
+        const auto app = evaluate_cluster_appearance(r, socket + dir*length*.45F,1.0F-age*.57F,age,rng.next_01(),false);
+        if (app.pruned) continue;
+        FoliageClusterSpec frond{};
+        frond.is_ribbon_frond = true;
+        frond.ribbon_segs = rings[lod];
+        frond.center = socket;
+        frond.lobe_center = base + up*h*.23F;
+        frond.forward_dir = dir;
+        frond.half_extent = (maidenhair ? .23F : nest ? .105F : .078F) * length * r.cluster_scale;
+        frond.length_ratio = (length-stalk)/(2.0F*frond.half_extent);
+        frond.arch_camber = length * r.frond_arch * (maidenhair ? .18F : .31F);
+        frond.gravity_droop = age*(nest ? .28F : maidenhair ? .22F : .37F);
+        frond.side_curve = rng.range(-.16F,.16F);
+        frond.tip_twist = rng.range(-.57F,.57F);
+        frond.lateral_cup = frond.half_extent*(nest ? .42F : .17F);
+        frond.spherize_weight = .27F;
+        frond.roll_angle = rng.range(-.36F,.36F);
+        frond.color_srgb = app.color_srgb;
+        frond.ao_factor = app.ao;
+        frond.dryness = app.dryness;
+        leaves.push_back(frond);
+    }
+    if (!nest && lod < 3U) {
+        // Unfurling croziers are round shoots with a coiled tip.
+        Pcg32 bud(r.seed ^ 0x537bc812U);
+        const glm::vec3 center(bud.range(-.15F,.08F)*width,bud.range(.30F,.46F)*h,bud.range(-.11F,.13F)*width);
+        const float radius = bud.range(.031F,.059F)*h;
+        std::array<glm::vec3,14> points{};
+        std::array<float,14> radii{};
+        points[0] = {0,0,0}; points[1] = center*.53F; radii[0]=.013F*h; radii[1]=.009F*h;
+        for (std::size_t j=2; j<points.size(); ++j) {
+            const float t = static_cast<float>(j-2)/11.0F;
+            const float a = t*6.35F;
+            points[j]=center+glm::vec3(-std::cos(a),std::sin(a),.14F*t)*(radius*(1.0F-.88F*t));
+            radii[j]=h*(.009F-.005F*t);
+        }
+        bark.append_tube_strip(points,radii,lod==0 ? 6U : 3U,1.0F);
+    }
+}
+
 void build_grass_tuft_lod(
     const VegetationRecipe& recipe,
     const std::uint32_t lod,
@@ -3658,6 +3944,10 @@ void build_grass_tuft_lod(
     std::vector<FoliageClusterSpec>& out_clusters) {
     Pcg32 rng(recipe.seed);
     const BotanicalSpecies species = classify_botanical_species(recipe);
+    if (recipe.foliage_style == 8U || recipe.foliage_style == 9U || recipe.foliage_style == 11U) {
+        build_rhizome_fern(recipe,lod,bark_mesh,out_clusters);
+        return;
+    }
     const std::uint32_t max_blades = std::clamp(recipe.grass_blade_count, 6U, 128U);
     const float mode_mul = (recipe.foliage_mode == VegetationFoliageMode::bare)
         ? 0.25F
@@ -3667,9 +3957,12 @@ void build_grass_tuft_lod(
     const std::uint32_t lod_boost_segs = (lod == 0U) ? 5U : ((lod == 1U) ? 4U : ((lod == 2U) ? 2U : 1U));
     constexpr float lod_boost = 1.0F;
 
-    if (species == BotanicalSpecies::woodland_fern) {
+    if (species == BotanicalSpecies::woodland_fern || recipe.foliage_style == 7U) {
         // True 3-whorl arching woodland fern rosette (upright young inner tier + wide sweeping mature fronds)
-        const std::uint32_t fronds = std::max(4U, static_cast<std::uint32_t>(std::lround(static_cast<float>(max_blades) * mode_mul * lod_mul)));
+        const bool elephant_ear = recipe.foliage_style == 7U;
+        constexpr std::array<std::uint32_t, model_lod_count> rosette_minimum{4,4,4,4,3,2};
+        const std::uint32_t fronds = std::max(elephant_ear ? rosette_minimum[lod] : 4U,
+            static_cast<std::uint32_t>(std::lround(static_cast<float>(max_blades) * mode_mul * lod_mul)));
         const std::uint32_t w_inner = std::max(1U, fronds / 5U);
         const std::uint32_t w_mid = std::max(1U, (fronds * 2U) / 5U);
         for (std::uint32_t i = 0U; i < fronds; ++i) {
@@ -3696,7 +3989,16 @@ void build_grass_tuft_lod(
                 spec.half_extent = hw;
                 spec.length_ratio = len / std::max(0.12F, hw * 2.0F);
                 spec.arch_camber = len * (is_inner ? 0.12F : 0.19F);
-                spec.lateral_cup = hw * 0.18F;
+                if (elephant_ear) {
+                    const glm::vec3 leaf_base = root + fwd * (len * 0.41F);
+                    const std::array stalk{root, glm::mix(root, leaf_base, 0.5F) - rad * (len * 0.04F), leaf_base};
+                    const std::array radii{hw * 0.065F, hw * 0.034F, hw * 0.012F};
+                    if (lod <= 2U) bark_mesh.append_tube_strip(stalk, radii, lod == 0U ? 5U : 3U, 1.0F);
+                    spec.center = leaf_base;
+                    spec.forward_dir = safe_normalize(rad + glm::vec3(0.0F, pitch * 0.48F, 0.0F), rad);
+                    spec.length_ratio *= 0.86F;
+                }
+                spec.lateral_cup = hw * (elephant_ear ? 0.46F : 0.18F);
                 spec.gravity_droop = droop;
                 spec.spherize_weight = 0.60F;
                 spec.roll_angle = rng.range(-0.22F, 0.22F);
@@ -4538,7 +4840,89 @@ void build_gpu_grass_patch_lod(
         r.collision_kind = VegetationCollisionKind::trunk_cylinder;
         push("desert_date_palm", "Desert Date Palm", "Palm", std::move(r));
     }
+    {
+        VegetationRecipe r{};
+        r.archetype = VegetationArchetype::broadleaf_tree;
+        r.seed = 913U;
+        r.height_meters = 14.5F;
+        r.canopy_radius_meters = 5.9F;
+        r.trunk_radius_meters = 0.69F;
+        r.buttress_reach_meters = 3.2F;
+        r.trunk_flare = 0.60F;
+        r.primary_branches = 9;
+        r.branch_levels = 3;
+        r.branch_spread = 1.02F;
+        r.fork_asymmetry = .80F;
+        r.bark_style = 6;
+        r.foliage_style = 10;
+        r.bark_color_srgb = {0.43F, 0.38F, 0.30F};
+        r.leaf_base_srgb = {0.20F, 0.32F, 0.105F};
+        r.leaf_tip_srgb = {0.48F, 0.55F, 0.22F};
+        r.autumn_amount = 0;
+        r.foliage_density = 1.22F;
+        r.cluster_scale = 1.02F;
+        r.bark_resolution = 1024;
+        push("rainforest_fig", "Buttressed Rainforest Fig", "Tree", std::move(r));
+    }
+    {
+        VegetationRecipe r{};
+        r.archetype = VegetationArchetype::palm_tree;
+        r.seed = 614U;
+        r.height_meters = 4.4F;
+        r.canopy_radius_meters = 3.0F;
+        r.trunk_radius_meters = 0.15F;
+        r.frond_count = 19;
+        r.frond_arch = 0.92F;
+        r.dry_skirt_ratio = 0.08F;
+        r.bark_style = 5;
+        r.foliage_style = 6;
+        r.atlas_resolution = 2048;
+        r.bark_color_srgb = {0.29F, 0.23F, 0.17F};
+        r.leaf_base_srgb = {0.22F, 0.37F, 0.12F};
+        r.leaf_tip_srgb = {0.54F, 0.62F, 0.25F};
+        r.autumn_amount = 0;
+        push("rainforest_tree_fern", "Cyathea Tree Fern", "Palm", std::move(r));
+    }
+    {
+        VegetationRecipe r{};
+        r.archetype = VegetationArchetype::grass_tuft;
+        r.seed = 791U;
+        r.height_meters = 1.75F;
+        r.canopy_radius_meters = 1.28F;
+        r.grass_blade_count = 12;
+        r.cluster_scale = 1.70F;
+        r.bark_color_srgb = {0.28F, 0.37F, 0.13F};
+        r.foliage_style = 7;
+        r.leaf_base_srgb = {0.18F, 0.31F, 0.13F};
+        r.leaf_tip_srgb = {0.43F, 0.54F, 0.22F};
+        r.autumn_amount = 0;
+        r.foliage_gloss = 0.25F;
+        r.collision_kind = VegetationCollisionKind::none;
+        push("rainforest_alocasia", "Elephant Ear", "Tuft", std::move(r));
+    }
 
+    for (const auto style : {8U, 9U, 11U}) {
+        VegetationRecipe r{};
+        const bool sword = style == 8U;
+        const bool nest = style == 11U;
+        r.archetype = VegetationArchetype::grass_tuft;
+        r.foliage_style = style;
+        r.seed = 1709U * style;
+        r.height_meters = nest ? 1.17F : sword ? 0.93F : 0.62F;
+        r.canopy_radius_meters = nest ? 0.80F : sword ? 0.78F : 0.64F;
+        r.frond_count = nest ? 17U : sword ? 29U : 33U;
+        r.frond_arch = nest ? 0.65F : sword ? 0.80F : 0.42F;
+        r.foliage_gloss = nest ? 0.60F : sword ? 0.32F : 0.16F;
+        r.bark_style = 5U;
+        r.bark_color_srgb = nest ? glm::vec3(.36F,.29F,.13F) : glm::vec3(.24F,.17F,.08F);
+        r.leaf_base_srgb = nest ? glm::vec3(.36F,.46F,.15F) : sword ? glm::vec3(.23F,.39F,.14F) : glm::vec3(.31F,.44F,.22F);
+        r.leaf_tip_srgb = {.52F,.61F,.25F};
+        r.autumn_amount = 0.0F;
+        r.color_variation = .48F;
+        r.collision_kind = VegetationCollisionKind::none;
+        push(nest ? "inlet_asplenium" : sword ? "inlet_sword_fern" : "inlet_maidenhair",
+             nest ? "Bird's Nest Fern" : sword ? "Creeping Sword Fern" : "Delta Maidenhair", "Tuft", std::move(r));
+    }
     return list;
 }
 
@@ -4623,6 +5007,7 @@ std::string_view bark_style_to_token(const std::uint32_t style) noexcept {
     case 3U: return "pine";
     case 4U: return "palm";
     case 5U: return "shrub";
+    case 6U: return "strangler";
     default: return "auto";
     }
 }
@@ -4634,6 +5019,7 @@ std::optional<std::uint32_t> parse_bark_style(const std::string_view token) noex
     if (token == "pine") return 3U;
     if (token == "palm") return 4U;
     if (token == "shrub") return 5U;
+    if (token == "strangler") return 6U;
     return std::nullopt;
 }
 
@@ -4644,6 +5030,14 @@ std::string_view foliage_style_to_token(const std::uint32_t style) noexcept {
     case 3U: return "shrub";
     case 4U: return "conifer";
     case 5U: return "palm";
+    case 6U: return "tree_fern";
+    case 7U: return "alocasia";
+    case 8U: return "sword_fern";
+    case 9U: return "maidenhair";
+    case 10U: return "fig_spray";
+    case 11U: return "nest_fern";
+    case 12U: return "windward_palm";
+    case 13U: return "lace_cyathea";
     default: return "auto";
     }
 }
@@ -4655,6 +5049,14 @@ std::optional<std::uint32_t> parse_foliage_style(const std::string_view token) n
     if (token == "shrub") return 3U;
     if (token == "conifer") return 4U;
     if (token == "palm") return 5U;
+    if (token == "tree_fern") return 6U;
+    if (token == "alocasia") return 7U;
+    if (token == "sword_fern") return 8U;
+    if (token == "maidenhair") return 9U;
+    if (token == "fig_spray") return 10U;
+    if (token == "nest_fern") return 11U;
+    if (token == "windward_palm") return 12U;
+    if (token == "lace_cyathea") return 13U;
     return std::nullopt;
 }
 
@@ -4697,13 +5099,15 @@ VegetationRecipe sanitize_vegetation_recipe(VegetationRecipe recipe) {
     recipe.trunk_radius_meters = clamp_finite(recipe.trunk_radius_meters, 0.02F, 2.0F, 0.22F);
     recipe.trunk_lean = clamp_finite(recipe.trunk_lean, 0.0F, 1.5F, 0.14F);
     recipe.trunk_curve = clamp_finite(recipe.trunk_curve, 0.0F, 1.5F, 0.25F);
+    recipe.buttress_reach_meters = clamp_finite(recipe.buttress_reach_meters, 0.0F, 6.0F, 0.0F);
     recipe.trunk_flare = clamp_finite(recipe.trunk_flare, 0.0F, 1.2F, 0.35F);
     recipe.bark_roughness = clamp_finite(recipe.bark_roughness, minimum_pbr_roughness, 1.0F, 0.85F);
     recipe.bark_color_srgb = clamp_srgb(recipe.bark_color_srgb, glm::vec3(0.42F, 0.34F, 0.28F));
-    recipe.bark_style = std::min(recipe.bark_style, 5U);
+    recipe.bark_style = std::min(recipe.bark_style, 6U);
 
     recipe.primary_branches = std::clamp(recipe.primary_branches, 2U, 16U);
     recipe.branch_levels = std::clamp(recipe.branch_levels, 1U, 4U);
+    recipe.fork_asymmetry = clamp_finite(recipe.fork_asymmetry, 0.0F, 1.0F, 0.0F);
     recipe.branch_spread = clamp_finite(recipe.branch_spread, 0.2F, 1.4F, 0.72F);
     recipe.branch_droop = clamp_finite(recipe.branch_droop, -0.3F, 1.0F, 0.22F);
     recipe.whorl_count = std::clamp(recipe.whorl_count, 3U, 18U);
@@ -4712,7 +5116,7 @@ VegetationRecipe sanitize_vegetation_recipe(VegetationRecipe recipe) {
     recipe.dry_skirt_ratio = clamp_finite(recipe.dry_skirt_ratio, 0.0F, 0.65F, 0.18F);
     recipe.grass_blade_count = std::clamp(recipe.grass_blade_count, 16U, max_gpu_grass_blades_per_patch);
 
-    recipe.foliage_style = std::min(recipe.foliage_style, 5U);
+    recipe.foliage_style = std::min(recipe.foliage_style, 13U);
     recipe.foliage_density = clamp_finite(recipe.foliage_density, 0.2F, 2.0F, 1.0F);
     recipe.cluster_scale = clamp_finite(recipe.cluster_scale, 0.4F, 2.0F, 1.0F);
     recipe.alpha_cutoff = clamp_finite(recipe.alpha_cutoff, 0.10F, 0.90F, 0.30F);
@@ -4805,11 +5209,13 @@ nlohmann::json serialize_vegetation_recipe_json(const VegetationRecipe& raw_reci
         {"trunk_lean", r.trunk_lean},
         {"trunk_curve", r.trunk_curve},
         {"trunk_flare", r.trunk_flare},
+        {"buttress_reach_meters", r.buttress_reach_meters},
         {"bark_roughness", r.bark_roughness},
         {"bark_color_srgb", arr3(r.bark_color_srgb)},
         {"bark_style", std::string(bark_style_to_token(r.bark_style))},
         {"primary_branches", r.primary_branches},
         {"branch_levels", r.branch_levels},
+        {"fork_asymmetry", r.fork_asymmetry},
         {"branch_spread", r.branch_spread},
         {"branch_droop", r.branch_droop},
         {"whorl_count", r.whorl_count},
@@ -4941,11 +5347,13 @@ bool deserialize_vegetation_recipe_json(
         read_f(*g_it, "trunk_lean", r.trunk_lean);
         read_f(*g_it, "trunk_curve", r.trunk_curve);
         read_f(*g_it, "trunk_flare", r.trunk_flare);
+        read_f(*g_it, "buttress_reach_meters", r.buttress_reach_meters);
         read_f(*g_it, "bark_roughness", r.bark_roughness);
         read_v3(*g_it, "bark_color_srgb", r.bark_color_srgb);
         read_bark_style(*g_it, "bark_style", r.bark_style);
         read_u(*g_it, "primary_branches", r.primary_branches);
         read_u(*g_it, "branch_levels", r.branch_levels);
+        read_f(*g_it, "fork_asymmetry", r.fork_asymmetry);
         read_f(*g_it, "branch_spread", r.branch_spread);
         read_f(*g_it, "branch_droop", r.branch_droop);
         read_u(*g_it, "whorl_count", r.whorl_count);

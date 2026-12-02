@@ -80,7 +80,8 @@ PbrLightingComponents evaluateHairDirectLight(
     // Self-shadowing attenuation preserves strand volume without harsh black triangle creases
     const float cosThetaI = sqrt(max(1.0 - sinThetaI * sinThetaI, 0.0));
     const float ndl = dot(macroNormal, lightDirection);
-    const float macroDiffuse = mix(0.16, 1.0, clamp(ndl * 0.5 + 0.5, 0.0, 1.0)) * mix(0.24, 1.0, ao);
+    const float wrap = clamp((ndl + 0.25) / 1.25, 0.0, 1.0);
+    const float macroDiffuse = wrap * mix(0.24, 1.0, ao);
 
     // Dual-scattering multi-bounce diffuse cushion + soft Kajiya wrap
     const float diffuseLobe = (0.20 + 0.80 * cosThetaI) * pbrInversePi;
@@ -88,7 +89,9 @@ PbrLightingComponents evaluateHairDirectLight(
 
     const float macroR = smoothstep(-0.20, 0.65, ndl) * mix(0.35, 1.0, ao);
     const float weightR = min(fresnelR * longR * azimR * cosThetaI * macroR, 0.30);
-    const vec3 weightTT = (1.0 - fresnelR) * (1.0 - fresnelR) * absorbOnePass * longTT * azimTT * cosThetaI * (ao * ao * 0.42);
+    // A backlight can transmit through the thin silhouette, while the bulk of the groom occludes it.
+    const float rim = 1.0 - smoothstep(0.0, 0.55, abs(dot(macroNormal, viewDirection)));
+    const vec3 weightTT = (1.0 - fresnelR) * (1.0 - fresnelR) * absorbOnePass * longTT * azimTT * cosThetaI * (ao * ao * 0.42) * max(wrap, rim);
     const vec3 weightTRT = (1.0 - fresnelR) * (1.0 - fresnelR) * absorbTwoPass * (0.18 * longTRT * azimTRT * cosThetaI * smoothstep(-0.35, 0.55, ndl));
 
     outComp.diffuse = (multiScatterAlbedo * diffuseLobe * macroDiffuse + weightTT) * (lightRadiance * visibility);
@@ -143,11 +146,9 @@ PbrLightingComponents evaluateHairPunctualLight(
 PbrLightingComponents evaluateHairSurfaceComponents(
     vec3 clampedBaseColor,
     vec3 materialParameters,
-    vec3 shadingNormal,
-    vec3 geomNormal,
+    vec3 cylinderNormal,
     vec3 worldTangent,
     vec3 worldPosition,
-    float dielectricF0,
     float tanVar)
 {
     const float roughness = clamp(materialParameters.y, pbrMinimumRoughness, 1.0);
@@ -159,21 +160,9 @@ PbrLightingComponents evaluateHairSurfaceComponents(
     const float tanLenSq = dot(worldTangent, worldTangent);
     const vec3 fiberTangent = (tanLenSq > 1.0e-8)
         ? worldTangent * inversesqrt(tanLenSq)
-        : normalize(abs(shadingNormal.y) < 0.9
-            ? cross(shadingNormal, vec3(0.0, 1.0, 0.0))
-            : cross(shadingNormal, vec3(1.0, 0.0, 0.0)));
-
-    // Use smoothed outward macro normal (projected perpendicular to T) for volumetric shadow offsets
-    const float dotNT = dot(shadingNormal, fiberTangent);
-    vec3 cylinderNormal = shadingNormal - fiberTangent * dotNT;
-    const float cylLenSq = dot(cylinderNormal, cylinderNormal);
-    cylinderNormal = (cylLenSq > 1.0e-8)
-        ? cylinderNormal * inversesqrt(cylLenSq)
-        : shadingNormal;
-    if (dot(cylinderNormal, viewDirection) < 0.0)
-    {
-        cylinderNormal = mix(cylinderNormal, viewDirection, 0.65);
-    }
+        : normalize(abs(cylinderNormal.y) < 0.9
+            ? cross(cylinderNormal, vec3(0.0, 1.0, 0.0))
+            : cross(cylinderNormal, vec3(1.0, 0.0, 0.0)));
 
     PbrLightingComponents total;
     total.diffuse = vec3(0.0);
@@ -183,12 +172,11 @@ PbrLightingComponents evaluateHairSurfaceComponents(
     if (frame.sunDirectionIntensity.w > 0.0)
     {
         const float sunVis = sunVisibilityAt(worldPosition, cylinderNormal, lightDirection);
-        const float softVis = mix(sunVis, 1.0, 0.16 * ao);
         const vec3 sunRadiance = frame.sunColorSkyYaw.rgb * frame.sunDirectionIntensity.w
             * cloudSunVisibility(worldPosition, lightDirection);
         const PbrLightingComponents sunHair = evaluateHairDirectLight(
             clampedBaseColor, roughness, ao, fiberTangent, cylinderNormal,
-            viewDirection, lightDirection, sunRadiance, softVis, tanVar);
+            viewDirection, lightDirection, sunRadiance, sunVis, tanVar);
         total.diffuse += sunHair.diffuse;
         total.specular += sunHair.specular;
     }
@@ -257,7 +245,7 @@ PbrLightingComponents evaluateHairSurfaceComponents(
     const float fresEnv = 0.0465 + (1.0 - 0.0465) * pow(1.0 - max(dot(anisoNormal, viewDirection), 0.0), 5.0);
 
     total.diffuse = max(total.diffuse + clampedBaseColor * diffuseAmbient * mix(0.20, 0.90, ao), vec3(0.0));
-    total.specular = max(total.specular + envSpec * fresEnv * mix(0.06, 0.40, ao) * 0.14, vec3(0.0));
+    total.specular = max(total.specular + envSpec * fresEnv * mix(0.15, 0.60, ao) * 0.38, vec3(0.0));
     return total;
 }
 

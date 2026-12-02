@@ -4,7 +4,9 @@
 #ifndef VCR_SURFACE_SHADOW_EXPLICIT_LOD
 #define VCR_SURFACE_SHADOW_EXPLICIT_LOD 1
 #endif
+#define VCR_TIDAL_SURFACES 1
 #include "surface_lighting_common.glsl"
+#include "tidal_surface.glsl"
 #if defined(VCR_TRANSPARENT_PASS)
 #include "lod_fade.glsl"
 #include "material_coverage.glsl"
@@ -120,8 +122,40 @@ vec3 sampleWorldNormal(vec2 uvDx, vec2 uvDy, bool foliage, out float mapVariance
         geometricNormal));
 }
 
+#ifdef VCR_TRANSPARENT_PASS
+#include "stream_surface.glsl"
+#endif
+
 void main()
 {
+#ifdef VCR_TRANSPARENT_PASS
+    if ((pushConstants.padding & (512u | 1024u)) != 0u) {
+        vec4 water;
+        if ((pushConstants.padding & 1024u) != 0u) {
+            water = flowingStream(inWorldPosition, normalize(inWorldNormal), inWorldTangent, inUv) * inBaseColor.a;
+        } else {
+            float alpha = swashCoverage(inWorldPosition.xz, inUv.x - frame.oceanParameters.x,
+                frame.oceanParameters.y, frame.oceanParameters.z) * inBaseColor.a;
+            vec3 sun = normalize(frame.sunDirectionIntensity.xyz);
+            float visible = sunVisibilityAt(inWorldPosition, vec3(0,1,0), sun);
+            vec3 daylight = lighting.skyHorizon.rgb * lighting.skyZenith.w * .34
+                + frame.sunColorSkyYaw.rgb * frame.sunDirectionIntensity.w * (.18 + .48 * max(0.0,sun.y)) * visible;
+            water = vec4(inBaseColor.rgb * min(daylight, vec3(2.25)) * alpha, alpha);
+        }
+#ifdef VCR_SSS_OUTPUT
+        outColor = vec4(0,0,0,water.a);
+        outSubsurfaceBase = water;
+#else
+        outColor = water;
+#endif
+#ifdef VCR_SSS_TEMPORAL
+        writeTemporalSurfaceOutputs(inCurrentClip, inPreviousClip);
+#else
+        writeNonTemporalSurfaceOutputs();
+#endif
+        return;
+    }
+#endif
 #ifndef VCR_TRANSPARENT_PASS
     // The opaque landscape and emission paths are mutually exclusive. Binding 4
     // holds the detail tile. Binding 5 holds U repeats, fade start/end and V repeats.
@@ -161,8 +195,11 @@ void main()
     // Derivatives after nonuniform discard are undefined. All material maps
     // share authored UVs and surface/tangent variance gradients must execute
     // before any coverage discard so helper invocations remain valid.
+    // Masked locks carry a two-dimensional fiber atlas. Encoded procedural
+    // ribbons instead sample one column and resolve a subpixel cylinder.
+    const bool proceduralHair = inMaterialModel == 4u && (pushConstants.padding & kMaterialAlphaMaskBit) == 0u;
     float hairFootprint = 0.0;
-    if (inMaterialModel == 4u)
+    if (proceduralHair)
         hairFootprint = length(vec2(dFdx(inMaterialParameters.w), dFdy(inMaterialParameters.w)));
     const vec2 rawUvDx = dFdx(inUv);
     const vec2 rawUvDy = dFdy(inUv);
@@ -191,13 +228,15 @@ void main()
             ? vec2(rawUvDy.y, max(abs(rawUvDy.y), 0.004))
             : vec2(rawUvDx.y, -rawUvDx.x))
         : rawUvDy;
-    if (inMaterialModel == 4u) {
+    if (proceduralHair) {
         uvDx = vec2(0.0, clamp(rawUvDx.y, -0.015, 0.015));
         uvDy = vec2(0.0, clamp(rawUvDy.y, -0.015, 0.015));
     }
 
-    const vec3 geomNormal = materialFaceNormal(
-        pushConstants.padding, safeNormalize(inWorldNormal, vec3(0.0, 1.0, 0.0)));
+    const vec3 authoredNormal = safeNormalize(inWorldNormal, vec3(0.0, 1.0, 0.0));
+    // Both sides of a groom ribbon carry the same outward normal of the hair volume.
+    const vec3 geomNormal = inMaterialModel == 4u ? authoredNormal
+        : materialFaceNormal(pushConstants.padding, authoredNormal);
     vec3 surfaceNormal = geomNormal;
     float normVar = 0.0;
     float hairTanVar = 0.0;
@@ -233,12 +272,12 @@ void main()
     }
 #if !defined(VCR_OPAQUE_EARLY_Z) && !defined(VCR_TRANSPARENT_PASS)
     if (!lodKeep(inLodToken, uvec2(gl_FragCoord.xy))) discard;
-    if (!materialKeepsAlpha(pushConstants.padding, baseColor.a)) discard;
+    if (inMaterialModel != 4u && !materialKeepsAlpha(pushConstants.padding, baseColor.a)) discard;
 #endif
 
     const float kHairOpaqueCoreThreshold = 0.78;
     float strandCoverage = clamp(baseColor.a, 0.0, 1.0);
-    if (inMaterialModel == 4u) {
+    if (proceduralHair) {
         const float edgeS = clamp(inMaterialParameters.w, -1.0, 1.0);
         const float cyl = sqrt(max(1.0 - edgeS * edgeS, 0.0));
         // Thin ribbons already spread their optical coverage over a minimum
@@ -254,10 +293,11 @@ void main()
     if (inMaterialModel == 4u && strandCoverage < kHairOpaqueCoreThreshold) discard;
 #endif
 #ifdef VCR_TRANSPARENT_PASS
-    if (inMaterialModel == 4u && strandCoverage >= kHairOpaqueCoreThreshold) discard;
+    // A lock's feathered tips use the same depth-tested fringe pass as analytic fibers.
+    if (inMaterialModel == 4u && (strandCoverage >= kHairOpaqueCoreThreshold || strandCoverage < 1.0/255.0)) discard;
 #endif
 
-    const vec3 clampedBaseColor = clamp(baseColor.rgb, vec3(0.0), vec3(1.0));
+    vec3 clampedBaseColor = clamp(baseColor.rgb, vec3(0.0), vec3(1.0));
     vec3 shadedColor = clampedBaseColor;
     vec3 surfaceMaterialParameters = inMaterialParameters.xyz;
     PbrLightingComponents lightingComponents;
@@ -271,15 +311,32 @@ void main()
             inMaterialParameters.y * sampledMetallicRoughness.g,
             inMaterialParameters.z * ((pushConstants.padding & 4u) != 0u
                 ? sampledMetallicRoughness.r : 1.0));
+        if ((pushConstants.padding & 256u) != 0u) {
+            float wet = wetSand(inWorldPosition, frame.oceanParameters.x);
+            clampedBaseColor *= mix(vec3(1),vec3(.32,.39,.43),wet);
+            surfaceMaterialParameters.y = mix(surfaceMaterialParameters.y,.15,wet);
+            surfaceNormal = normalize(mix(surfaceNormal,geomNormal,wet*.68));
+            normVar *= 1.0-wet*.85;
+        }
         if (inMaterialModel == 4u) {
+            vec3 strandNormal = geomNormal;
+            vec3 strandTangent = inWorldTangent;
+            if (!proceduralHair) {
+                // The card atlas resolves the fiber ridges across a lock. Tilt
+                // the fiber frame together so highlights still follow the flow.
+                vec2 tilt = textureGrad(materialNormalTexture, inUv, uvDx, uvDy).rg;
+                if (materialEmission.normalXYEncoding >= 0.0) tilt = tilt * 2.0 - 1.0;
+                vec3 along = safeNormalize(inWorldTangent, vec3(0.0, -1.0, 0.0));
+                vec3 across = safeNormalize(cross(geomNormal, along), vec3(1.0, 0.0, 0.0));
+                strandNormal = safeNormalize(geomNormal + across * tilt.y + along * tilt.x, geomNormal);
+                strandTangent = along - strandNormal * dot(strandNormal, along);
+            }
             lightingComponents = evaluateHairSurfaceComponents(
                 clampedBaseColor,
                 surfaceMaterialParameters,
-                geomNormal,
-                geomNormal,
-                inWorldTangent,
+                strandNormal,
+                strandTangent,
                 inWorldPosition,
-                inDielectricF0,
                 hairTanVar);
         } else {
             const float r = clamp(surfaceMaterialParameters.y, pbrMinimumRoughness, 1.0);
@@ -360,7 +417,7 @@ void main()
     // Negative HDR alpha is reserved for selected visible surfaces on the 1x
     // spatial path. MSAA alpha-to-coverage and temporal inputs keep normal alpha.
     const float opaqueOutputAlpha = (pushConstants.padding & kMaterialLocalResolveBit) != 0u ? -1.0 :
-        (inMaterialModel != 4u && (pushConstants.padding & kMaterialAlphaMaskBit) != 0u)
+        ((pushConstants.padding & kMaterialAlphaMaskBit) != 0u)
             ? cutoutCoverage
             : 1.0;
     writeLitSurface(

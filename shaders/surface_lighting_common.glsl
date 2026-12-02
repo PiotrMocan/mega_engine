@@ -20,6 +20,10 @@ layout(set = 0, binding = 0, std140) uniform FrameUniforms
     mat4 lightViewProjection;
     // XY: inverse shadow-map extent. Z: slope-scaled bias. W: minimum bias.
     vec4 shadowMapParameters;
+#ifdef VCR_TIDAL_SURFACES
+    layout(offset=416) vec4 oceanParameters; // level, simulation seconds, wave height, wavelength scale
+    layout(offset=464) float surfaceSeconds;
+#endif
 } frame;
 
 layout(set = 0, binding = 2, std430) readonly buffer WorkloadBuffer

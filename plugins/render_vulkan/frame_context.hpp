@@ -36,6 +36,7 @@ struct FrameContext {
     VkDescriptorSet descriptor_set = VK_NULL_HANDLE;
     VkDescriptorSet scene_descriptor_set = VK_NULL_HANDLE;
     VkQueryPool timestamp_queries = VK_NULL_HANDLE;
+    bool hair_queries_recorded = false;
     bool timestamps_valid = false;
     bool workload_was_enabled = false;
     bool shadow_was_updated = false;

@@ -2362,17 +2362,20 @@ void VegetationStudioApplication::draw_left_panel() {
         changed |= ImGui::SliderFloat("Trunk Radius", &recipe_.trunk_radius_meters, 0.02F, 1.5F, "%.3f");
         changed |= ImGui::SliderFloat("Trunk Lean", &recipe_.trunk_lean, 0.0F, 1.0F, "%.2f");
         changed |= ImGui::SliderFloat("Trunk Curve", &recipe_.trunk_curve, 0.0F, 1.0F, "%.2f");
+        if (recipe_.archetype == VegetationArchetype::broadleaf_tree)
+            changed |= ImGui::SliderFloat("Buttress reach", &recipe_.buttress_reach_meters, 0.0F, 6.0F, "%.2f m");
         changed |= ImGui::SliderFloat("Root Flare", &recipe_.trunk_flare, 0.0F, 1.0F, "%.2f");
         changed |= ImGui::SliderFloat("Bark Roughness", &recipe_.bark_roughness, 0.25F, 1.0F, "%.2f");
         changed |= ImGui::ColorEdit3("Bark Color", &recipe_.bark_color_srgb.x);
 
-        constexpr std::array<const char*, 6U> kBarkStyleLabels{
+        constexpr std::array<const char*, 7U> kBarkStyleLabels{
             "Auto (Species)",
             "Birch Paper",
             "Fissured Oak",
             "Scaly Pine",
             "Fibrous Palm",
             "Smooth Shrub",
+            "Strangler Fig",
         };
         const std::size_t bark_idx = std::min<std::size_t>(recipe_.bark_style, kBarkStyleLabels.size() - 1U);
         if (ImGui::BeginCombo("Bark Texture", kBarkStyleLabels[bark_idx])) {
@@ -2402,6 +2405,8 @@ void VegetationStudioApplication::draw_left_panel() {
             recipe_.branch_levels = static_cast<std::uint32_t>(lvls);
             changed = true;
         }
+        if (recipe_.archetype == VegetationArchetype::broadleaf_tree)
+            changed |= ImGui::SliderFloat("Fork asymmetry", &recipe_.fork_asymmetry, 0.0F, 1.0F, "%.2f");
         changed |= ImGui::SliderFloat("Branch Spread", &recipe_.branch_spread, 0.15F, 1.4F, "%.2f");
         changed |= ImGui::SliderFloat("Branch Droop", &recipe_.branch_droop, -0.4F, 0.9F, "%.2f");
     } else if (recipe_.archetype == VegetationArchetype::conifer_tree) {
@@ -2411,14 +2416,17 @@ void VegetationStudioApplication::draw_left_panel() {
             changed = true;
         }
         changed |= ImGui::SliderFloat("Branch Droop", &recipe_.branch_droop, -0.2F, 0.9F, "%.2f");
-    } else if (recipe_.archetype == VegetationArchetype::palm_tree) {
+    } else if (recipe_.archetype == VegetationArchetype::palm_tree ||
+               (recipe_.archetype == VegetationArchetype::grass_tuft &&
+                (recipe_.foliage_style == 8U || recipe_.foliage_style == 9U || recipe_.foliage_style == 11U))) {
         int fronds = static_cast<int>(recipe_.frond_count);
-        if (ImGui::SliderInt("Palm Fronds", &fronds, 5, 44)) {
+        if (ImGui::SliderInt("Frond count", &fronds, 5, 44)) {
             recipe_.frond_count = static_cast<std::uint32_t>(fronds);
             changed = true;
         }
         changed |= ImGui::SliderFloat("Frond Arch", &recipe_.frond_arch, 0.05F, 1.2F, "%.2f");
-        changed |= ImGui::SliderFloat("Dry Skirt", &recipe_.dry_skirt_ratio, 0.0F, 0.65F, "%.2f");
+        if (recipe_.archetype == VegetationArchetype::palm_tree)
+            changed |= ImGui::SliderFloat("Dry Skirt", &recipe_.dry_skirt_ratio, 0.0F, 0.65F, "%.2f");
     } else {
         int blades = static_cast<int>(recipe_.grass_blade_count);
         if (ImGui::SliderInt("Blade / Clump Count", &blades, 16, 4096)) {
@@ -2429,13 +2437,21 @@ void VegetationStudioApplication::draw_left_panel() {
 
     ui_kit_.section_header(EditorIcon::material, "Foliage & Seasonality");
     if (recipe_.archetype != VegetationArchetype::grass_patch_gpu) {
-        constexpr std::array<const char*, 6U> kFoliageStyleLabels{
+        constexpr std::array<const char*, 14U> kFoliageStyleLabels{
             "Auto (Species)",
             "Birch / Beech",
             "Oak / Maple",
             "Woodland Shrub",
             "Conifer Needle",
             "Palm Frond",
+            "Tree Fern",
+            "Elephant Ear",
+            "Sword Fern",
+            "Maidenhair",
+            "Strangler Fig Spray",
+            "Bird\'s Nest Fern",
+            "Windward Coconut",
+            "Lace Tree Fern",
         };
         const std::size_t fol_idx = std::min<std::size_t>(recipe_.foliage_style, kFoliageStyleLabels.size() - 1U);
         if (ImGui::BeginCombo("Foliage Texture", kFoliageStyleLabels[fol_idx])) {

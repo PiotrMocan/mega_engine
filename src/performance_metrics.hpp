@@ -52,6 +52,7 @@ struct FrameTimings {
     double gpu_voxel_light_ms = unavailable_timing_ms;
     double gpu_visibility_ms = unavailable_timing_ms;
     double scene_prepare_ms = unavailable_timing_ms;
+    double gpu_hair_color_ms = unavailable_timing_ms;
 };
 
 struct PerformanceSnapshot {
@@ -96,6 +97,7 @@ private:
       present,
       gpu_frame,
       gpu_geometry,
+      gpu_hair_color,
       gpu_light_culling,
       gpu_workload,
       gpu_shadow,
@@ -271,6 +273,7 @@ struct BenchmarkResult {
     double average_command_record_ms = unavailable_timing_ms;
     double average_queue_submit_ms = unavailable_timing_ms;
     double average_present_ms = unavailable_timing_ms;
+    double average_gpu_hair_color_ms = unavailable_timing_ms;
     double average_gpu_geometry_ms = unavailable_timing_ms;
     double average_gpu_light_culling_ms = unavailable_timing_ms;
     double average_gpu_workload_ms = unavailable_timing_ms;

@@ -22,6 +22,7 @@ struct alignas(16) VisibilityGroup {
     std::array<std::uint32_t, model_lod_count> firsts{};
     std::array<float, model_lod_count> errors{};
     std::array<std::uint32_t, 2> std430_padding{};
+    glm::vec4 lod_sphere{};
 };
 struct alignas(16) VisibilityUniforms {
     glm::mat4 view_projection{1};
@@ -32,6 +33,7 @@ struct alignas(16) VisibilityUniforms {
     glm::vec4 hiz_params{};
     glm::uvec4 flags{};
     std::array<float, OcclusionGrid::width * OcclusionGrid::height> grid{};
+    glm::vec4 cover_center{}, cover_extent{};
 };
 struct alignas(16) ShadowVisibilityUniforms {
     std::array<glm::vec4, 24> cascade_planes{};
@@ -39,7 +41,7 @@ struct alignas(16) ShadowVisibilityUniforms {
     glm::uvec4 config{}; // x: source_count, y: group_count, z: cascade_mask, w: lod_enabled
     glm::vec4 params{};  // x: lod_pixel_error
 };
-static_assert(sizeof(VisibilitySource) == 32 && sizeof(VisibilityGroup) == 96);
+static_assert(sizeof(VisibilitySource) == 32 && offsetof(VisibilityGroup, lod_sphere) == 96 && sizeof(VisibilityGroup) == 112);
 static_assert(offsetof(VisibilityUniforms, grid) == 288);
 static_assert(sizeof(ShadowVisibilityUniforms) == 432);
 struct GpuVisibilityFrame {
@@ -48,6 +50,7 @@ struct GpuVisibilityFrame {
     VkDescriptorSet descriptor = VK_NULL_HANDLE;
     VkDescriptorSet shadow_descriptor = VK_NULL_HANDLE;
     std::uint64_t scene_revision = 0;
+    std::uint64_t skin_palette_revision = 0;
     std::uint64_t view_revision = 0;
     bool statistics_valid = false;
     std::uint32_t statistics_sources = 0, statistics_groups = 0;

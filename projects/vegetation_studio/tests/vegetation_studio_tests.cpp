@@ -164,7 +164,7 @@ bool test_visible_brush_surface() {
 
 bool test_all_presets_and_lods() {
     const auto& presets = vegetation_presets();
-    if (!expect(presets.size() == 14U, "Expected 14 curated vegetation presets.")) {
+    if (!expect(presets.size() == 20U, "Expected 20 curated vegetation presets.")) {
         return false;
     }
 
@@ -172,6 +172,10 @@ bool test_all_presets_and_lods() {
     std::string error;
     for (const VegetationPresetInfo& preset : presets) {
         seen_archetypes.insert(preset.recipe.archetype);
+        VegetationRecipe restored{};
+        if (!expect(deserialize_vegetation_recipe_json(serialize_vegetation_recipe_json(preset.recipe), restored, error) &&
+                    restored == sanitize_vegetation_recipe(preset.recipe), "Preset lost a growth or foliage setting on reopen."))
+            return false;
 
         GeneratedVegetationAsset asset{};
         const bool gen_ok = generate_vegetation_asset(preset.recipe, asset, error);

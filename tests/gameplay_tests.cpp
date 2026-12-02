@@ -745,9 +745,11 @@ int main() {
                 mesh_collision.triangle_indices.push_back(v10);
                 mesh_collision.triangle_indices.push_back(v01);
                 mesh_collision.triangle_indices.push_back(v11);
+                mesh_collision.triangle_materials.insert(mesh_collision.triangle_materials.end(), 2, ix < grid_n/2 ? 0U : 1U);
             }
         }
 
+        mesh_collision.material_shoe_sounds = {"audio/wood.wav", "audio/metal.wav"};
         const vcr::ModelCollisionProvider provider{
             .context = &mesh_collision,
             .query = [](const void* const ctx,
@@ -861,6 +863,11 @@ int main() {
         vcr::CollisionWorld world;
         world.rebuild_from_scene(scene, {}, {}, provider);
 
+        for (float x : {19.1F, 20.9F}) {
+            const auto hit = world.raycast({x, 5.F, .12F}, {0,-1,0}, 8.F, 1U);
+            expect(hit && world.shoe_contact_sound(*hit) == (x < 20.F ? "audio/wood.wav" : "audio/metal.wav"),
+                "surface audio follows the hit triangle through BVH reordering");
+        }
         // 1. BVH + chunk_bvh raycast, layer filtering, ignored_node, trigger filtering, and max_distance:
         const auto layer1_hit = world.raycast(
             {20.0F, 10.0F, 0.0F}, {0.0F, -1.0F, 0.0F}, 20.0F, 1U, false);

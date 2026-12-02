@@ -130,6 +130,7 @@ struct MaterialEditorUiState {
     std::filesystem::path relative_path{};
     std::filesystem::path absolute_path{};
     std::array<char, 256U> name{};
+    std::array<char, max_audio_path_bytes + 1U> shoe_contact_sound{};
     PbrMaterial material{};
     MaterialTessellation tessellation{};
     MaterialAlphaMode alpha_mode = MaterialAlphaMode::opaque;
@@ -890,6 +891,11 @@ inline constexpr std::uintmax_t maximum_material_file_bytes =
             error = "Material name exceeds 255 UTF-8 bytes.";
             return false;
         }
+        const auto shoe_sound = document.value("shoe_contact_sound", std::string{});
+        if (shoe_sound.size() >= state.shoe_contact_sound.size() || shoe_sound.find('\0') != std::string::npos) {
+            error = "Invalid shoe contact audio path.";
+            return false;
+        }
         const nlohmann::json& pbr = document["pbr"];
         if (!pbr.contains("base_color") ||
             !pbr["base_color"].is_array() ||
@@ -1133,6 +1139,8 @@ inline constexpr std::uintmax_t maximum_material_file_bytes =
             packed_ao = document["occlusion_in_metallic_roughness"].get<bool>();
         }
 
+        state.shoe_contact_sound.fill('\0');
+        std::memcpy(state.shoe_contact_sound.data(), shoe_sound.data(), shoe_sound.size());
         state.name.fill('\0');
         std::memcpy(state.name.data(), name.data(), name.size());
         state.document = std::move(document);
@@ -1422,6 +1430,20 @@ write_exclusive_material_file(
             return std::round(static_cast<double>(value) * precision) /
                 precision;
         };
+        const std::string_view shoe_sound(state.shoe_contact_sound.data());
+        if (shoe_sound.empty()) {
+            state.document.erase("shoe_contact_sound");
+        } else if (shoe_sound.ends_with(".vcrcue.json")) {
+            SoundCueAsset cue;
+            if (!load_sound_cue_file(asset_root, shoe_sound, cue, error)) return false;
+            state.document["shoe_contact_sound"] = shoe_sound;
+        } else {
+            std::filesystem::path resolved, relative;
+            std::string display_name;
+            bool stream = false;
+            if (!resolve_sandboxed_audio_file(asset_root, shoe_sound, resolved, relative, display_name, stream, error)) return false;
+            state.document["shoe_contact_sound"] = shoe_sound;
+        }
         state.document["name"] = std::string(name);
         state.document["alpha_mode"] = std::string(to_token(state.alpha_mode));
         state.document["alpha_cutoff"] = readable_float(
@@ -3652,7 +3674,7 @@ void EditorUi::build_inspector(
             }
             auto& s = node.vfx;
             int shape = static_cast<int>(s.shape);
-            if (ImGui::Combo("Shape", &shape, "Soft sprite\0Flame\0Cloud\0Lightning ribbon\0")) {
+            if (ImGui::Combo("Shape", &shape, "Soft sprite\0Flame\0Cloud\0Lightning ribbon\0Sunlit pollen\0")) {
                 s.shape = static_cast<ParticleShape>(shape);
                 if (s.shape == ParticleShape::ribbon) s.cpu_simulation = false;
                 changed = true;
@@ -3712,6 +3734,9 @@ void EditorUi::build_inspector(
             changed |= ImGui::SliderFloat("##OceanTransparency", &node.ocean.transparency,
                 0.0F, 1.0F, "%.2f", ImGuiSliderFlags_AlwaysClamp);
             ImGui::SetItemTooltip("0 = opaque. Depth reduces transmission; grazing angles reflect the sky.");
+            ui_kit_.property_row("Shore reflections");
+            changed |= ImGui::SliderFloat("##ShoreReflections", &node.ocean.shore_reflections, 0.0F, 1.0F);
+            ImGui::SetItemTooltip("Reflect visible terrain and foliage in the built-in ocean surface.");
             ui_kit_.property_row("Defaults");
             if (ImGui::Button("Reset ocean")) {
                 node.ocean = OceanSettings{};
@@ -9305,6 +9330,9 @@ void EditorUi::build_material_editor(Renderer& renderer) {
                     0.0F,
                     1.0F,
                     "%.2f");
+                ui_kit_.property_row("Shoe contact sound");
+                changed |= ImGui::InputTextWithHint("##ShoeContactSound", "audio/steps.wav",
+                    material_editor_->shoe_contact_sound.data(), material_editor_->shoe_contact_sound.size());
                 ui_kit_.property_row("IOR");
                 changed |= ImGui::DragFloat(
                     "##MaterialIor", &material_editor_->material.ior, 0.01F,
@@ -12678,6 +12706,8 @@ void EditorUi::build_performance(
         fog_changed |= ImGui::DragFloat("Fog maximum distance", &fog.maximum_distance,
             1.0F, std::nextafter(fog.start_distance, 100'001.0F), 100'000.0F,
             "%.1f", ImGuiSliderFlags_AlwaysClamp);
+        fog_changed |= ImGui::SliderFloat("Sun scattering", &fog.sun_scattering,
+            0.0F, 8.0F, "%.2f", ImGuiSliderFlags_AlwaysClamp);
         fog_changed |= ImGui::SliderFloat("Fog maximum opacity", &fog.maximum_opacity,
             0.0F, 1.0F, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     }
@@ -12915,6 +12945,10 @@ void EditorUi::build_performance(
     if (ImGui::Button("Weather and time of day")) weather_panel_open_ = true;
     lighting_changed |=
         ImGui::SliderFloat("Sky light intensity", &lighting.sky_intensity, 0, 8, "%.2f");
+    if (lighting.dynamic) {
+        lighting_changed |= ImGui::ColorEdit3("Sun tint", lighting.sun_tint.data(), ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
+        lighting_changed |= ImGui::ColorEdit3("Sky tint", lighting.sky_tint.data(), ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
+    }
     ImGui::BeginDisabled(!renderer.gi_provisioned() || !lighting.dynamic);
     if (ImGui::Checkbox("Voxel indirect lighting", &lighting.voxel_gi)) {
         lighting_changed = true;

@@ -326,16 +326,17 @@ def convert(args, bodies, job, tmp):
         print(name, len(v), len(inds) // 3, "triangles", flush=True)
 
 
-parser = argparse.ArgumentParser()
-parser.add_argument("archives", type=Path)
-parser.add_argument("output", type=Path)
-parser.add_argument("--only", nargs="+", choices=[job[0] for job in MODELS])
-args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :])
-args.output.mkdir(exist_ok=True, parents=True)
-bodies = [
-    load_body(args.output.parent / ("human_" + g + ".vcrcharbase")) for g in ("male", "female")
-]
-with TemporaryDirectory() as work:
-    for job in MODELS:
-        if not args.only or job[0] in args.only:
-            convert(args, bodies, job, Path(work))
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("archives", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--only", nargs="+", choices=[job[0] for job in MODELS])
+    args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :])
+    args.output.mkdir(exist_ok=True, parents=True)
+    bodies = [
+        load_body(args.output.parent / ("human_" + g + ".vcrcharbase")) for g in ("male", "female")
+    ]
+    with TemporaryDirectory() as work:
+        for job in MODELS:
+            if not args.only or job[0] in args.only:
+                convert(args, bodies, job, Path(work))

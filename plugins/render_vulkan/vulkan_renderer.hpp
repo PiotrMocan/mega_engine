@@ -537,6 +537,7 @@ public:
         return editor_texture_gpu_bytes_;
     }
     using RenderedNodeDiagnostics = Renderer::RenderedNodeDiagnostics;
+    [[nodiscard]] std::vector<Renderer::ModelLodDraw> visible_model_lods(bool skinned_only) const;
     [[nodiscard]] RenderedNodeDiagnostics inspect_rendered_node(SceneNodeId id) const noexcept;
     [[nodiscard]] std::uint64_t runtime_transform_revision() const noexcept {
         return runtime_transforms_.revision();
@@ -580,6 +581,7 @@ private:
         GpuTexture motion_neighbor_max{};
         MsaaTargets msaa{};
         VkDescriptorSet descriptor_set = VK_NULL_HANDLE;
+        VkDescriptorSet fog_set = VK_NULL_HANDLE;
         VkDescriptorSet subsurface_horizontal_set = VK_NULL_HANDLE;
         VkDescriptorSet subsurface_vertical_set = VK_NULL_HANDLE;
         VkImageLayout color_layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -602,6 +604,10 @@ private:
         VkImageLayout depth_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     };
 
+    struct JointBounds {
+        std::uint32_t joint;
+        Bounds bounds;
+    };
     struct EditorModelSubmesh {
         std::uint32_t coverage = 0U;
         std::string material_relative_path{};
@@ -611,6 +617,11 @@ private:
         glm::vec4 tessellation_uv_bounds{0, 0, 1, 1};
         std::uint32_t first_index = 0U;
         std::uint32_t index_count = 0U;
+        // Rest-pose center and radius for distance LOD, independent of animated culling bounds.
+        glm::vec4 lod_sphere{};
+        std::optional<Bounds> geometry_bounds{};
+        std::vector<JointBounds> joint_bounds{};
+        std::array<std::uint32_t, model_lod_count> lod_vertex_end{};
         std::uint32_t gi_first = 0, gi_count = 0;
         glm::vec3 gi_albedo{1};
         std::array<std::uint32_t, model_lod_count> lod_first{};
@@ -622,6 +633,7 @@ private:
         std::string relative_path{};
         bool detail_aa = false;
         bool skinned_lods = false;
+        std::vector<CookedCollisionBox> occlusion_boxes{};
         GpuBuffer vertex_buffer{};
         GpuBuffer index_buffer{};
         GpuBuffer skin_vertex_buffer{};
@@ -658,6 +670,7 @@ private:
         SceneNodeId node_id{};
         std::int32_t vertex_offset = 0;
         bool uses_skinned_pool = false;
+        std::uint8_t lod = 0;
     };
     [[nodiscard]] VkPipeline model_geometry_pipeline(
         VkPipeline ordinary, const EditorModelDraw &draw) const;
@@ -893,6 +906,7 @@ private:
     ColorGradingLutSize color_grading_lut_size_ = ColorGradingLutSize::size_32;
     SubsurfaceMode subsurface_mode_ = SubsurfaceMode::off;
     MotionBlurSettings motion_blur_settings_{};
+    bool profile_hair_ = false;
     DepthPrepass depth_prepass_ = DepthPrepass::off;
     bool depth_prepass_override_ = false;
     bool has_local_aa_draws_ = false;
@@ -1117,6 +1131,7 @@ private:
     float fsr_frame_time_ms_ = 16.6667F;
     std::chrono::steady_clock::time_point last_frame_time_{};
     double ocean_time_seconds_ = 0.0;
+    double surface_time_seconds_ = 0.0;
     double gpu_grass_elapsed_seconds_ = 0.0;
     float gpu_grass_wind_seconds_ = 0.0F;
     float previous_gpu_grass_wind_seconds_ = 0.0F;
@@ -1137,6 +1152,12 @@ private:
         [[nodiscard]] SceneNodeId selection_id() const noexcept { return layer_id ? layer_id : id; }
     };
     RuntimeTransforms runtime_transforms_{};
+    struct ModelOccluder { std::uint32_t asset, instance; };
+    std::vector<ModelOccluder> model_occluders_{};
+    std::vector<std::uint32_t> skinned_bounds_draws_{};
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> skinned_source_ranges_{};
+    [[nodiscard]] Bounds posed_submesh_bounds(const EditorModelDraw& draw) noexcept;
+    [[nodiscard]] ViewFrustum camera_visibility_frustum(const glm::mat4& padded_vp, glm::vec3 eye) const;
     std::vector<SceneInstanceMetadata> scene_metadata_{};
     std::vector<RuntimeGpuInstance> scene_packet_{};
     std::vector<EditorModelDraw> visible_model_draws_{};
@@ -1232,7 +1253,7 @@ private:
         editor_model_asset_lookup_{};
     std::vector<EditorModelDraw> editor_model_draws_{};
     std::vector<std::uint32_t> transparent_model_draw_indices_{};
-    static constexpr std::uint32_t max_skinned_pool_vertices = 2'097'152U;
+    std::uint32_t max_skinned_pool_vertices_ = 0U;
     static constexpr std::uint32_t max_skinned_total_bones = 16'384U;
     struct SkinnedNodeSlot {
         SceneNodeId node_id{};
@@ -1241,6 +1262,9 @@ private:
         std::uint32_t vertex_count = 0U;
         std::uint32_t bone_offset = 0U;
         std::uint32_t bone_count = 0U;
+        std::uint32_t required_vertices = 0U;
+        std::uint32_t last_skinned_vertices = 0U;
+        std::optional<Bounds> posed_bounds{};
         bool initialized_prev_pool = false;
         std::uint8_t dirty_pools_remaining = 2U;
     };
@@ -1260,6 +1284,7 @@ private:
     bool skinning_resources_ready_ = false;
     std::uint64_t skinned_draw_revision_ = 1U;
     std::uint64_t packet_skinned_draw_revision_ = 0U;
+    std::uint64_t packet_skin_palette_revision_ = 0U;
     static constexpr std::uint32_t maximum_editor_model_assets = 1'024U;
     static constexpr std::uint32_t maximum_editor_texture_assets = 4'096U;
     static constexpr std::uint32_t maximum_editor_material_descriptors = 4'096U;
@@ -1317,6 +1342,11 @@ private:
     std::array<GpuBuffer, max_frames_in_flight> cpu_particle_buffers_{};
     std::vector<glm::vec4> particle_seeds_{}, cpu_particles_{};
     void draw_scene_effects(VkCommandBuffer command, VkDescriptorSet descriptors, VkExtent2D extent);
+    [[nodiscard]] bool ocean_reflections_active() const noexcept {
+        return authored_scene_enabled_ && editor_ocean_visible_ && editor_ocean_.shore_reflections > 0.0F &&
+            ocean_shader_directory_.empty();
+    }
+    bool scene_diagnostic_hud_ = true;
     bool editor_ocean_visible_ = false;
     float editor_ocean_height_ = 0.0F;
     OceanSettings editor_ocean_{};

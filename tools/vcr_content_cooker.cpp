@@ -1,5 +1,6 @@
 #include "asset_importer.hpp"
 #include "content_manifest.hpp"
+#include "texture_compression.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -12,6 +13,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
+#include <cmath>
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
@@ -36,6 +39,7 @@ struct CommandLineOptions {
 void print_usage(const char* const program_name) {
     std::cout << "Usage: " << program_name
               << " --export-dir <path> --cooked-dir <path> [--dry-run] [--help]\n\n"
+              << "       " << program_name << " --encode-texture <asset-root> <texture.vcrtexture.json> <new.vcrtex> [alpha-cutoff]\n\n"
               << "Options:\n"
               << "  --export-dir <path>   Directory containing source manifests and assets\n"
               << "  --cooked-dir <path>   Destination root for cooked engine content\n"
@@ -184,9 +188,58 @@ void print_usage(const char* const program_name) {
     return Json::array({q.x, q.y, q.z, q.w});
 }
 
+// Offline counterpart of Ship for artists reviewing block-compressed mips in a loose project.
+int encode_texture(int argc, char* argv[]) {
+    if ((argc != 5 && argc != 6) || std::filesystem::path(argv[4]).extension() != ".vcrtex") {
+        print_usage(argv[0]);
+        return 1;
+    }
+    float cutoff = 0.0F;
+    if (argc == 6) {
+        const std::string_view value(argv[5]);
+        const auto [end, ec] = std::from_chars(value.data(), value.data() + value.size(), cutoff);
+        if (ec != std::errc{} || end != value.data() + value.size() ||
+            !std::isfinite(cutoff) || cutoff < 0.0F || cutoff > 1.0F) {
+            std::cerr << "Alpha cutoff must be between 0 and 1.\n";
+            return 1;
+        }
+    }
+    const auto source = vcr::load_cooked_texture_asset(argv[2], argv[3]);
+    if (!source) {
+        std::cerr << source.error().message << '\n';
+        return 1;
+    }
+    const auto format = vcr::select_shipped_texture_format(source->semantic);
+    std::vector<std::uint8_t> bytes;
+    std::uint32_t levels{};
+    std::string error;
+    if (!vcr::cook_texture_to_vcrtex(*source, cutoff, format, bytes, levels, error)) {
+        std::cerr << error << '\n';
+        return 1;
+    }
+    const std::filesystem::path output(argv[4]);
+    std::ofstream file(output, std::ios::binary | std::ios::noreplace);
+    if (!file) {
+        std::cerr << "Cannot create a new texture payload at " << output << '\n';
+        return 1;
+    }
+    file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    file.close();
+    if (!file) {
+        std::error_code ec;
+        std::filesystem::remove(output, ec);
+        std::cerr << "Incomplete write for " << output << '\n';
+        return 1;
+    }
+    std::cout << Json{{"storage",format == vcr::CookedTexturePixelFormat::bc4_unorm ? "bc4" : "bc7"},
+                      {"dimensions",{source->width,source->height}},{"mip_levels",levels}}.dump() << '\n';
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
+    if (argc > 1 && std::string_view(argv[1]) == "--encode-texture") return encode_texture(argc, argv);
     CommandLineOptions options{};
     if (!parse_arguments(argc, argv, options)) {
         print_usage(argv[0]);

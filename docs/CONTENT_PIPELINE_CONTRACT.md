@@ -234,6 +234,12 @@ The cooker is an offline build tool that processes source export directories int
 vcr_content_cooker --export-dir <path> --cooked-dir <path> [--dry-run] [--help]
 ```
 
+The loose texture encoder uses the same semantic formats and filtered mip generation as Ship. It accepts an asset root, a texture manifest relative to that root, a new output path, and an optional mask cutoff between 0 and 1. Its JSON result supplies the storage format, dimensions and mip count for the runtime manifest. Set its source to the new payload after the encoder succeeds.
+
+```text
+vcr_content_cooker --encode-texture assets inlet/rock.vcrtexture.json rock.vcrtex
+```
+
 ### Operational Invariants
 - **Source Non-Mutation**: The cooker **NEVER** modifies or writes any file inside `--export-dir`. It rejects overlapping or mutually contained `--export-dir` / `--cooked-dir` paths before writing.
 - **Path & Manifest Hardening**: Symlinks on input/output files and directories are rejected, and manifest/layout JSON inputs are capped at `16 MiB` before parsing.

@@ -51,6 +51,7 @@ struct CharacterGroomInputs {
     const glm::vec3& head_center, float eye_y, float neck_y, float head_scale) noexcept;
 
 struct CharacterStrandGroomMesh {
+    CharacterGroomCurves groom{};
     std::vector<CookedModelVertex> vertices{};
     std::vector<CookedSkinVertex> skin_vertices{};
     std::vector<std::uint32_t> indices{};

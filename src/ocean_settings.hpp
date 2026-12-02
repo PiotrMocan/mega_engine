@@ -15,6 +15,7 @@ struct OceanSettings {
     float wave_direction_degrees = 20.0F;
     float depth = 25.0F;
     float transparency = 0.0F;
+    float shore_reflections = 0.0F;
 
     friend bool operator==(const OceanSettings&, const OceanSettings&) = default;
 };
@@ -33,7 +34,9 @@ struct OceanSettings {
         settings.wave_direction_degrees >= 0.0F && settings.wave_direction_degrees <= 360.0F &&
         std::isfinite(settings.depth) && settings.depth >= 0.0F && settings.depth <= 1000.0F &&
         std::isfinite(settings.transparency) &&
-        settings.transparency >= 0.0F && settings.transparency <= 1.0F;
+        settings.transparency >= 0.0F && settings.transparency <= 1.0F &&
+        std::isfinite(settings.shore_reflections) && settings.shore_reflections >= 0.0F &&
+        settings.shore_reflections <= 1.0F;
 }
 
 } // namespace vcr

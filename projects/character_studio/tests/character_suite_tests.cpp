@@ -990,6 +990,7 @@ bool test_production_skin_eyes_and_strand_groom() {
     opts.texture_resolution = 128U;
     vcr::CharacterCookReport report{};
     std::string err;
+    pkg_beard.body.detail_tier = vcr::CharacterDetailTier::high;
     VCR_EXPECT(vcr::cook_character_package_to_project(pkg_beard, tmp.dir, opts, report, err), err);
     const auto reloaded = vcr::load_cooked_model_asset(tmp.dir / "assets", report.model_asset_relative);
     VCR_EXPECT(static_cast<bool>(reloaded), reloaded.error().message);
@@ -1004,7 +1005,7 @@ bool test_production_skin_eyes_and_strand_groom() {
     };
     const auto* c_skin = find_cooked_mat("skin");
     const auto* c_cornea = find_cooked_mat("cornea");
-    const auto* c_hair = find_cooked_mat("hair");
+    const auto* c_hair = find_cooked_mat("hairstyle");
     VCR_EXPECT(c_skin != nullptr && c_cornea != nullptr && c_hair != nullptr,
                "Cooked model must contain skin, cornea, and hair materials");
     VCR_EXPECT(c_skin->factors.subsurface_profile == vcr::SubsurfaceProfile::skin,
@@ -1021,6 +1022,39 @@ bool test_production_skin_eyes_and_strand_groom() {
                "Cooked hair material must be double-sided");
     VCR_EXPECT((c_hair->coverage & vcr::material_coverage_packed_ao_bit) != 0U,
                "Cooked hair material must enable packed AO in metallic_roughness.r");
+    VCR_EXPECT((c_hair->coverage & vcr::material_coverage_alpha_mask_bit) != 0U,
+               "Cooked locks require filtered alpha-mask coverage");
+    const auto texture_file = tmp.dir / "assets" / report.model_asset_relative.parent_path() /
+        "textures/hairstyle_base_color.vcrtexture.json";
+    std::ifstream texture_input(texture_file);
+    const auto texture = Json::parse(texture_input, nullptr, false);
+    VCR_EXPECT(texture.is_object() && texture.value("width", 0U) == opts.texture_resolution &&
+               texture.value("height", 0U) == opts.texture_resolution,
+               "Fitted locks must respect a smaller explicit texture budget");
+    const auto& game_mesh = reloaded.value();
+    VCR_EXPECT(game_mesh.prebaked_lods && game_mesh.skinned_lods && !game_mesh.generate_lods,
+               "A new character must ship with prepared skinned LODs");
+    VCR_EXPECT(report.triangle_count <= 150000 && game_mesh.skin_vertices.size() == game_mesh.vertices.size(),
+               "A dressed game mesh must fit the portrait budget and retain matching skin weights");
+    const auto locks = std::ranges::find(game_mesh.submeshes, std::string("hairstyle"), &vcr::CookedModelSubmesh::name);
+    VCR_EXPECT(locks != game_mesh.submeshes.end() && locks->index_count < hair_beard_sub->index_count / 2,
+               "Publishing must replace authored strand geometry with textured locks");
+    VCR_EXPECT(locks->lod_count.back() < locks->lod_count[1] && locks->lod_count[1] < locks->lod_count.front(),
+               "Hair must have its own progressively cheaper geometry");
+    const auto detail = std::ranges::find(game_mesh.submeshes, std::string("hair_detail"), &vcr::CookedModelSubmesh::name);
+    VCR_EXPECT(detail != game_mesh.submeshes.end() && detail->material_index == locks->material_index &&
+               detail->lod_count[0] > 0 && detail->lod_count[0] < locks->lod_count[0],
+               "Portrait fibers must share the lock atlas and fit inside the primary lock budget");
+    for (unsigned level = 1; level < vcr::model_lod_count; ++level) {
+        VCR_EXPECT(detail->lod_count[level] == 0 && detail->lod_error[level] > 0.F &&
+                   std::isfinite(detail->lod_error[level]) && locks->lod_count[level] > 0,
+                   "Subpixel detail must disappear while the hairstyle remains visible");
+    }
+    for (const auto index : std::span(game_mesh.indices).subspan(locks->first_index, locks->index_count)) {
+        const auto uv = game_mesh.vertices[index].texcoord;
+        VCR_EXPECT(uv[0] > 0.F && uv[0] < 1.F && uv[1] > 0.F && uv[1] < 1.F,
+                   "Published hair must sample the two-dimensional fiber atlas");
+    }
 
     const std::filesystem::path repo_root =
         std::filesystem::path(__FILE__).parent_path().parent_path();

@@ -1125,6 +1125,7 @@ void CollisionWorld::clear() noexcept {
     capsules_.clear();
     convex_hulls_.clear();
     shared_meshes_.clear();
+    uniform_shoe_sounds_.clear();
     triangle_meshes_.clear();
     std::fill(node_collider_lookup_.begin(), node_collider_lookup_.end(), NodeColliderRef{});
     bvh_nodes_.clear();
@@ -1236,6 +1237,11 @@ std::optional<std::uint32_t> CollisionWorld::intern_triangle_mesh(
     const std::size_t estimated_chunks =
         (tri_count + triangles_per_chunk - 1U) / triangles_per_chunk;
     mesh.indices.reserve(tri_count * 3U);
+    const bool has_sounds = !collision.material_shoe_sounds.empty() && collision.triangle_materials.size() == tri_count;
+    if (has_sounds) {
+        mesh.shoe_sounds = collision.material_shoe_sounds;
+        mesh.triangle_materials.reserve(tri_count);
+    }
     mesh.chunks.reserve(estimated_chunks);
     mesh.chunk_bvh.reserve(std::max<std::size_t>(1U, estimated_chunks * 4U));
 
@@ -1253,6 +1259,7 @@ std::optional<std::uint32_t> CollisionWorld::intern_triangle_mesh(
             glm::vec3 cmax(std::numeric_limits<float>::lowest());
             for (std::uint32_t idx = begin; idx < end; ++idx) {
                 const std::uint32_t src_t = tri_order[idx];
+                if (has_sounds) mesh.triangle_materials.push_back(collision.triangle_materials[src_t]);
                 for (std::uint32_t corner = 0U; corner < 3U; ++corner) {
                     const std::uint32_t vi =
                         collision.triangle_indices[src_t * 3U + corner];
@@ -1394,14 +1401,6 @@ void CollisionWorld::rebuild_from_scene(
             glm::vec3(entry.world_matrix[2]) * resolved.center_offset.z;
         const glm::vec3 base_center = frame->origin + world_offset;
 
-        const auto record_counts = [&](const bool is_trigger) noexcept {
-            if (is_trigger) {
-                ++trigger_count_;
-            } else {
-                ++solid_count_;
-            }
-        };
-
         std::string_view asset_path{};
         if (entry.kind == SceneNodeKind::model) {
             if (const auto node_ref = scene.node(entry.id)) {
@@ -1412,6 +1411,18 @@ void CollisionWorld::rebuild_from_scene(
             entry.kind == SceneNodeKind::model
                 ? model_collision(asset_path)
                 : nullptr;
+        const auto record_counts = [&](bool is_trigger) {
+            if (is_trigger) ++trigger_count_; else ++solid_count_;
+            if (!cooked || cooked->material_shoe_sounds.empty() || !find_node_collider(entry.id)) return;
+            auto& ref = node_collider_lookup_[entry.id.index];
+            if (ref.kind == ColliderStorageKind::triangle_mesh) return;
+            const auto& sounds = cooked->material_shoe_sounds;
+            const auto& sound = sounds.front();
+            if (sound.empty() || !std::ranges::all_of(sounds, [&](const auto& s){ return s == sound; })) return;
+            const auto it = std::ranges::find(uniform_shoe_sounds_, sound);
+            ref.shoe_sound = static_cast<std::uint32_t>(it - uniform_shoe_sounds_.begin());
+            if (it == uniform_shoe_sounds_.end()) uniform_shoe_sounds_.push_back(sound);
+        };
 
         if (resolved.shape == ColliderShape::sphere) {
             const float max_scale = std::max(
@@ -2114,6 +2125,20 @@ void CollisionWorld::refit_bvh_storage_element(
     }
 }
 
+std::string_view CollisionWorld::shoe_contact_sound(const RaycastHit& hit) const noexcept {
+    const auto* ref = find_node_collider(hit.node_id);
+    if (!ref) return {};
+    if (ref->kind != ColliderStorageKind::triangle_mesh) {
+        if (ref->shoe_sound < uniform_shoe_sounds_.size()) return uniform_shoe_sounds_[ref->shoe_sound];
+        return {};
+    }
+    const auto& mesh = shared_meshes_[triangle_meshes_[ref->first].shared_mesh_index];
+    if (hit.mesh_triangle >= mesh.triangle_materials.size()) return {};
+    const auto material = mesh.triangle_materials[hit.mesh_triangle];
+    if (material >= mesh.shoe_sounds.size()) return {};
+    return mesh.shoe_sounds[material];
+}
+
 std::optional<RaycastHit> CollisionWorld::raycast(
     const glm::vec3 origin,
     const glm::vec3 direction,
@@ -2279,7 +2304,7 @@ std::optional<RaycastHit> CollisionWorld::raycast(
 
             float best_local_t = local_max_t;
             glm::vec3 best_local_n{0.0F, 1.0F, 0.0F};
-            bool found_tri = false;
+            std::uint32_t best_triangle = UINT32_MAX;
             float chunk_root_t = 0.0F;
             if (ray_aabb_t_enter(
                     local_ray,
@@ -2327,7 +2352,7 @@ std::optional<RaycastHit> CollisionWorld::raycast(
                                     tri_n)) {
                                 best_local_t = tri_t;
                                 best_local_n = tri_n;
-                                found_tri = true;
+                                best_triangle = t;
                             }
                         }
                         continue;
@@ -2378,7 +2403,7 @@ std::optional<RaycastHit> CollisionWorld::raycast(
                     }
                 }
             }
-            if (found_tri) {
+            if (best_triangle != UINT32_MAX) {
                 const glm::vec3 local_hit = local_o + local_d * best_local_t;
                 const glm::vec3 world_hit = glm::vec3(
                     tmesh.world_from_local * glm::vec4(local_hit, 1.0F));
@@ -2399,6 +2424,7 @@ std::optional<RaycastHit> CollisionWorld::raycast(
                         .node_uuid = tmesh.node_uuid,
                         .collision_layer = tmesh.layer,
                         .is_trigger = tmesh.is_trigger,
+                        .mesh_triangle = best_triangle,
                     };
                 }
             }

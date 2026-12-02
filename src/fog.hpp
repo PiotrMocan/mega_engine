@@ -16,6 +16,7 @@ struct FogSettings {
     float start_distance = 10.0F;
     float maximum_distance = 1000.0F;
     float maximum_opacity = 0.95F;
+    float sun_scattering = 0.0F;
 
     friend bool operator==(const FogSettings&, const FogSettings&) = default;
 };
@@ -35,7 +36,9 @@ struct FogSettings {
         settings.maximum_distance > settings.start_distance &&
         settings.maximum_distance <= 100'000.0F &&
         std::isfinite(settings.maximum_opacity) &&
-        settings.maximum_opacity >= 0.0F && settings.maximum_opacity <= 1.0F;
+        settings.maximum_opacity >= 0.0F && settings.maximum_opacity <= 1.0F &&
+        std::isfinite(settings.sun_scattering) &&
+        settings.sun_scattering >= 0.0F && settings.sun_scattering <= 8.0F;
 }
 
 } // namespace vcr

@@ -13,6 +13,7 @@ layout(set=0,binding=0,std140) uniform VisibilityUniforms {
     vec4 hizParams;
     uvec4 flags;
     vec4 grid[144];
+    vec4 coverCenter, coverExtent;
 } config;
 struct Instance {
     vec4 row0,row1,row2,color,material;
@@ -119,6 +120,12 @@ uint classify(uint id,out uint groupIndex,out uint lod,out uint depthBin) {
     vec3 extent=vec3(dot(abs(instance.row0.xyz),source.extent.xyz),
         dot(abs(instance.row1.xyz),source.extent.xyz),dot(abs(instance.row2.xyz),source.extent.xyz));
     if (config.flags.y!=0) {
+        if (config.coverCenter.w > 0.0 &&
+            any(greaterThan(abs(center - config.coverCenter.xyz), extent + config.coverExtent.xyz))) {
+            if (((config.flags.w >> 1u) & 3u) != 0u) clearHistory(id);
+            depthBin=0u;
+            return 1;
+        }
         for (uint i=0;i<6;++i) {
             vec4 plane=config.planes[i];
             if (dot(plane.xyz,center)+plane.w+dot(abs(plane.xyz),extent)<-1e-4) {
@@ -144,17 +151,23 @@ uint classify(uint id,out uint groupIndex,out uint lod,out uint depthBin) {
     depthBin=depthBinForDistance(distance);
     uint pattern = (config.flags.w >> 1u) & 3u;
     uvec4 history = pattern == 0u ? uvec4(lodHistory[id*4u]) : loadHistory(id);
-    if ((config.flags.w & 1u)!=0u && group.range.w==0u && distance>0) {
+    if ((config.flags.w & 1u)!=0u && group.range.w==0u) {
         float scale=lodTransformScale(instance.row0.xyz,instance.row1.xyz,instance.row2.xyz);
+        bool radial = group.lodSphere.w > 0.0;
+        if (radial) {
+            vec4 anchor = vec4(group.lodSphere.xyz, 1.0);
+            vec3 worldAnchor = vec3(dot(instance.row0, anchor), dot(instance.row1, anchor), dot(instance.row2, anchor));
+            distance = length(worldAnchor - config.cameraPixels.xyz) - group.lodSphere.w * scale;
+        }
         vec2 maximumClip=vec2(abs(dot(rowX,vec4(center,1)))+dot(abs(rowX.xyz),extent),
             abs(dot(rowY,vec4(center,1)))+dot(abs(rowY.xyz),extent));
         vec2 maximumPixels=maximumClip/(config.guardError.xy*(1-config.guardError.xy));
-        float projectedPixels=config.cameraPixels.w+max(maximumPixels.x,maximumPixels.y)/distance;
+        float projectedPixels=config.cameraPixels.w + (radial ? 0.0 : max(maximumPixels.x,maximumPixels.y)/max(distance, 1.e-6));
         for (uint i=1;i<kModelLods;++i) {
             float budget=config.guardError.z*(i>history.y ? .8:1);
             // Positive authored error permits intentional empty geometry. Built-in
             // cube/ground groups and absent LOD slots have non-positive errors.
-            if (!isinf(group.errors[i]) && (group.counts[i]>0 || group.errors[i]>0) &&
+            if (distance > 0.0 && !isinf(group.errors[i]) && (group.counts[i]>0 || group.errors[i]>0) &&
                 group.errors[i]*scale*projectedPixels/distance<=budget) lod=i;
         }
     }

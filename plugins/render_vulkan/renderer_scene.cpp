@@ -60,6 +60,65 @@ void VulkanRenderer::set_visibility_settings(VisibilitySettings settings) noexce
     packet_document_revision_ = 0;
     shadow_dirty_ = true;
 }
+Bounds VulkanRenderer::posed_submesh_bounds(const EditorModelDraw& draw) noexcept {
+    const auto& asset = editor_model_assets_[draw.asset_index];
+    const auto& part = asset.submeshes[draw.submesh_index];
+    Bounds local = part.geometry_bounds.value_or(asset.bounds);
+    if (draw.uses_skinned_pool) {
+        local = asset.bounds;
+        const auto index = find_skinned_slot_index(draw.node_id);
+        if (index) {
+            auto& slot = skinned_node_slots_[*index];
+            glm::vec3 low(std::numeric_limits<float>::max()), high(std::numeric_limits<float>::lowest());
+            // Each skinned point is a convex combination of its joint-transformed
+            // positions. Their union bounds every rendered LOD, including widened ribbons.
+            for (const auto& influence : part.joint_bounds) {
+                const auto j = std::min(influence.joint, slot.bone_count - 1U);
+                const auto& m = skinned_bone_matrices_[slot.bone_offset + j];
+                const auto b = transform_bounds(influence.bounds, glm::row(m, 0), glm::row(m, 1), glm::row(m, 2));
+                low = glm::min(low, b.center - b.extent);
+                high = glm::max(high, b.center + b.extent);
+            }
+            if (!part.joint_bounds.empty())
+                local = {(low + high) * .5F, (high - low) * .5F + glm::vec3(.0001F)};
+            if (slot.posed_bounds) {
+                low = glm::min(slot.posed_bounds->center - slot.posed_bounds->extent, local.center - local.extent);
+                high = glm::max(slot.posed_bounds->center + slot.posed_bounds->extent, local.center + local.extent);
+                slot.posed_bounds = Bounds{(low + high) * .5F, (high - low) * .5F};
+            } else {
+                slot.posed_bounds = local;
+            }
+        }
+    }
+    return local;
+}
+
+ViewFrustum VulkanRenderer::camera_visibility_frustum(const glm::mat4& padded_vp, glm::vec3 eye) const {
+    ViewFrustum frustum(padded_vp);
+    if (!visibility_settings_.frustum || !visibility_settings_.occlusion) return frustum;
+    for (const auto& source : model_occluders_) {
+        const auto& instance = editor_scene_instances_[source.instance];
+        const auto id = scene_metadata_[source.instance].id;
+        const auto transform = runtime_transforms_.contains(id) ? runtime_transforms_.current(id)
+            : TransformRows{instance.model_row_0, instance.model_row_1, instance.model_row_2};
+        const auto world = [&](glm::vec3 p, float w) {
+            const glm::vec4 h(p,w);
+            return glm::vec3(glm::dot(transform.x,h), glm::dot(transform.y,h), glm::dot(transform.z,h));
+        };
+        for (const auto& box : editor_model_assets_[source.asset].occlusion_boxes) {
+            const glm::vec3 center(box.center[0], box.center[1], box.center[2]);
+            const auto& half = box.half_extents;
+            const auto axis = std::min_element(half.begin(), half.end()) - half.begin();
+            const int a = static_cast<int>((axis + 1) % 3), b = static_cast<int>((axis + 2) % 3);
+            glm::vec3 u(0), v(0);
+            u[a] = half[a]; v[b] = half[b];
+            frustum.clip_to_opaque_quad(world(center - u - v, 1), world(2.F * u, 0),
+                                        world(2.F * v, 0), padded_vp, eye);
+        }
+    }
+    return frustum;
+}
+
 void VulkanRenderer::prepare_scene_packet(const glm::mat4 &vp, glm::vec3 camera, VkExtent2D extent) {
     const auto forward = glm::normalize(glm::vec3(glm::row(vp, 3)));
     // Large discontinuities and long pauses snap instead of fading stale LODs.
@@ -96,6 +155,7 @@ void VulkanRenderer::prepare_scene_packet(const glm::mat4 &vp, glm::vec3 camera,
     }
     const bool data_changed = packet_runtime_revision_ != runtime_transforms_.revision() ||
                               packet_document_revision_ != editor_scene_revision_;
+    const bool pose_changed = packet_skin_palette_revision_ != skin_palette_revision_;
     const bool skin_draws_changed = packet_skinned_draw_revision_ != skinned_draw_revision_;
     const bool fade_enabled = lod_fade_pattern_ != LodFadePattern::off && visibility_settings_.lod;
     const bool reset_fade = reset_lod_fades_ || packet_document_revision_ != editor_scene_revision_;
@@ -104,13 +164,13 @@ void VulkanRenderer::prepare_scene_packet(const glm::mat4 &vp, glm::vec3 camera,
     // to reuse the packet when that row remains bit-for-bit unchanged.
     const bool depth_order_unchanged = !visibility_settings_.coarse_front_to_back ||
         glm::row(vp, 3) == glm::row(packet_view_projection_, 3);
-    if (!data_changed && !skin_draws_changed && !lod_fades_active_ && !reset_fade && depth_order_unchanged && !visibility_settings_.frustum &&
+    if (!data_changed && !skin_draws_changed && !pose_changed && !lod_fades_active_ && !reset_fade && depth_order_unchanged && !visibility_settings_.frustum &&
         (!visibility_settings_.occlusion ||
          scene_metadata_.size() < visibility_settings_.occlusion_threshold) &&
         (!visibility_settings_.lod || (editor_model_draws_.empty() && !editor_terrain_visible_))) {
         return;
     }
-    if (!data_changed && !skin_draws_changed && !lod_fades_active_ && !reset_fade && extent.width == packet_extent_.width &&
+    if (!data_changed && !skin_draws_changed && !pose_changed && !lod_fades_active_ && !reset_fade && extent.width == packet_extent_.width &&
         extent.height == packet_extent_.height && vp == packet_view_projection_) {
         return;
     }
@@ -122,7 +182,7 @@ void VulkanRenderer::prepare_scene_packet(const glm::mat4 &vp, glm::vec3 camera,
         padded_vp[column][0] *= 1.0F - guard.x;
         padded_vp[column][1] *= 1.0F - guard.y;
     }
-    const ViewFrustum frustum(padded_vp);
+    const auto frustum = camera_visibility_frustum(padded_vp, camera);
     const auto terrain_projection =
         lod_projection(terrain_bounds_, vp, {extent.width, extent.height});
     terrain_lod_ = visibility_settings_.lod
@@ -149,6 +209,17 @@ void VulkanRenderer::prepare_scene_packet(const glm::mat4 &vp, glm::vec3 camera,
                                                 instance.model_row_1, instance.model_row_2);
         }
     }
+    if (data_changed || skin_draws_changed || pose_changed) {
+        for (auto& slot : skinned_node_slots_) slot.posed_bounds.reset();
+        for (const auto draw_index : skinned_bounds_draws_) {
+            const auto& draw = editor_model_draws_[draw_index];
+            const Bounds local = posed_submesh_bounds(draw);
+            for (auto i = draw.first_instance; i < draw.first_instance + draw.instance_count; ++i) {
+                const auto& instance = editor_scene_instances_[i];
+                world_bounds_[i] = transform_bounds(local, instance.model_row_0, instance.model_row_1, instance.model_row_2);
+            }
+        }
+    }
     bounds_hierarchy_active_ = false;
     if (visibility_settings_.frustum && visibility_settings_.cpu_hierarchy) {
         if (hierarchy_rebuild_required_ || (data_changed && !world_hierarchy_.valid())) {
@@ -156,7 +227,7 @@ void VulkanRenderer::prepare_scene_packet(const glm::mat4 &vp, glm::vec3 camera,
             // retain the balanced topology and only refit its enclosure.
             static_cast<void>(world_hierarchy_.build(world_bounds_));
             hierarchy_rebuild_required_ = false;
-        } else if (data_changed) {
+        } else if (data_changed || skin_draws_changed || pose_changed) {
             static_cast<void>(world_hierarchy_.refit(world_bounds_));
         }
         bounds_hierarchy_active_ = world_hierarchy_.query(frustum, instance_visibility_);
@@ -247,6 +318,8 @@ void VulkanRenderer::prepare_scene_packet(const glm::mat4 &vp, glm::vec3 camera,
     visible_model_draws_.clear();
     bool lod_changed = false;
     lod_fades_active_ = false;
+    const float focal_pixels = .5F * std::max(glm::length(glm::vec3(glm::row(vp, 0))) * extent.width,
+                                                 glm::length(glm::vec3(glm::row(vp, 1))) * extent.height);
     for (const auto &draw : editor_model_draws_) {
         const auto &asset = editor_model_assets_[draw.asset_index];
         const auto &submesh = asset.submeshes[draw.submesh_index];
@@ -255,7 +328,15 @@ void VulkanRenderer::prepare_scene_packet(const glm::mat4 &vp, glm::vec3 camera,
             const float scale = lod_transform_scale(instance.model_row_0,
                 instance.model_row_1, instance.model_row_2);
             const auto &b = world_bounds_[i];
-            const auto lod_view = lod_projection(b, vp, {extent.width, extent.height});
+            LodProjection lod_view{};
+            if (submesh.lod_sphere.w > 0.F) {
+                const glm::vec4 p(glm::vec3(submesh.lod_sphere), 1.F);
+                const glm::vec3 center(glm::dot(instance.model_row_0, p), glm::dot(instance.model_row_1, p),
+                                       glm::dot(instance.model_row_2, p));
+                lod_view = {glm::length(center - camera) - submesh.lod_sphere.w * scale, focal_pixels};
+            } else {
+                lod_view = lod_projection(b, vp, {extent.width, extent.height});
+            }
             const unsigned lod =
                 (visibility_settings_.lod && (!draw.uses_skinned_pool || asset.skinned_lods))
                     ? select_lod(submesh.lod_error, scale, lod_view.nearest_depth, lod_view.pixels,
@@ -276,6 +357,7 @@ void VulkanRenderer::prepare_scene_packet(const glm::mat4 &vp, glm::vec3 camera,
         for (unsigned lod = 0; lod < model_lod_count; ++lod) {
             const auto first = visibility_scratch_.size();
             auto visible = draw;
+            visible.lod = static_cast<std::uint8_t>(lod);
             visible.first_instance = static_cast<std::uint32_t>(visibility_scratch_.size());
             visible.instance_count = 0;
             visible.first_index = lod == 0 ? draw.first_index : submesh.lod_first[lod];
@@ -350,6 +432,7 @@ void VulkanRenderer::prepare_scene_packet(const glm::mat4 &vp, glm::vec3 camera,
     packet_runtime_revision_ = runtime_transforms_.revision();
     packet_document_revision_ = editor_scene_revision_;
     packet_skinned_draw_revision_ = skinned_draw_revision_;
+    packet_skin_palette_revision_ = skin_palette_revision_;
     packet_view_projection_ = vp;
     packet_extent_ = extent;
 }

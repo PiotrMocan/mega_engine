@@ -108,19 +108,59 @@ They are also available as CLI and GUI preview flags. Existing packages use the 
 
 Select **Hair Physics** in **Anatomy & Groom** and play a clip to see the loose ends follow head movement. Save the package to keep the setting. Three head-attached springs drive the left, right and rear sections. The roots stay pinned. The cook samples the same spring response into the generated animation clips, including their loop boundaries.
 
-Slider changes rebuild the preview on release. Lower density reduces emitted scalp geometry;
-brows, lashes and beard retain their own budgets and deterministic random streams.
+The five stock hairstyles use fitted Blender surfaces, tapered Bézier locks and a
+fiber atlas (up to 2048 × 2048 at High, 1024 × 1024 at Medium and 512 × 512 at Low). A smaller explicit texture budget also limits the hair atlas. The exporter evaluates the subdivision and polygon-reduction
+modifiers, then stores each vertex's attachment to the neutral head. Preview and
+publish fit these attachments to the sculpted character and check clearance.
+High adds a separate `hair_detail` section. Its screen-space error controls
+when the finest fibers disappear independently of the main hairstyle, body and clothes.
+The color pass writes the dense cores and blends partially covered edge pixels.
+
+To rebuild the library, download the CC0 MakeHuman system archive listed in
+`projects/character_studio/LICENSES/HAIR_MODELS.txt` and run the following from
+the engine root. The last argument is the editable Blender file to write.
+
+```powershell
+blender --background --factory-startup -noaudio --python-exit-code 1 -P projects/character_studio/scripts/bake_hair_styles.py -- PACK.zip projects/character_studio/assets/character_templates projects/character_studio/assets/character_templates/hair Hairstyles.blend
+```
+
+Edit the control surfaces and Bézier handles in the saved library, then run the
+same command with `--rebake` to export those edits. The library stays editable
+and the regenerated meshes retain their attachments to the base head.
+
+The Studio distribution includes the fitted meshes and fiber maps. The runtime
+loads the ordinary cooked character assets. Existing character recipes can be
+republished without converting them in Blender.
+
+Set `VCR_PROFILE_HAIR=1` before launching the Vulkan runtime to report
+`gpu_hair_color_ms` in `debug.get_metrics` and benchmark JSON. It times the
+depth-writing hair color draws, including masked cards and the opaque fiber cores.
+Transparent edges, shadow draws and skinning are outside this interval. Profiling
+groups those draws together. Use identical profiling settings in both comparisons.
+
+For unattended viewport capture on Windows, `VCR_OFFSCREEN_CAPTURE=1` renders to
+one native GPU color/depth target per in-flight frame. The runtime reports
+`OFFSCREEN` and supports ordinary screenshots and GPU timestamps. Compare two
+runs in this mode to measure rendering with window presentation excluded.
+
+Slider changes rebuild the preview on release. Density adjusts optical coverage on
+fitted locks and the emitted strand count on the procedural fallback. Brows, lashes
+and beard retain their own budgets and deterministic random streams.
 Numeric settings are finite-checked and clamped when loading and cooking.
 
-Scalp and beard roots attach to the subdivided skin after sculpting. Scalp density fades
+On the procedural groom, scalp and beard roots attach to the subdivided skin after sculpting. Scalp density fades
 at the forehead, temples, ear arches and nape. Exposed scalp keeps the character's skin tone,
 including between sparse strands. Boundary triangles are sampled per follicle. Area-weighted root normals
 and four integration substeps per guide segment reduce polygon-shaped growth patches and large
 collision jumps. Above density 1.0, short overlapping fibers fill the part and crown beneath the outer strands. The bob allocates more samples near its curved roots. A 72×51 contact field follows the upper skull and horizontal sections
 of the jaw and neck, with analytic fallbacks for open surfaces. The final ribbons are sampled along their length against the sculpted head triangles. Their width and the local clearance limit how far the springs can move them.
 
-This remains a procedural ribbon groom. Artist-authored guides and painted growth masks, dynamic
-hair LOD, strand-to-strand contact and temporal/subpixel coverage remain outside the groom simulation.
+Preview and export bake the sculpted skin, joints and wardrobe into a compact game mesh.
+Scalp locks use a masked fiber atlas with the groom's pigment, tip dye, occlusion and
+along-strand lighting. Fine brows and eyelashes keep analytic subpixel coverage in their
+own material. The mesh file stores six distance levels and the matching weights, including
+separate LOD ranges for the hair, face and clothes. At gameplay distances the renderer
+can select coarse locks while keeping the portrait mesh at full detail.
 
 ## MCP Automation Server (`--mcp-stdio`)
 

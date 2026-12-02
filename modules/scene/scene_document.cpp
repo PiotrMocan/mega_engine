@@ -1463,6 +1463,7 @@ SceneRenderView SceneDocument::build_render_view(
         .terrain_visible = terrain_visible,
         .sky_visible = sky_visible,
         .sun_visible = sun_visible,
+        .diagnostic_hud = diagnostic_hud,
         .ocean_visible = ocean_visible,
         .ocean_height = ocean_height,
         .ocean = ocean,

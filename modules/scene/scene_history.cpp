@@ -14,6 +14,7 @@ SceneHistoryDelta::SceneHistoryDelta(const SceneDocument& before, const SceneDoc
     if (before.sublevels != after.sublevels)
         remember(&Doc::sublevels);
     remember(&Doc::startup_camera);
+    if (before.diagnostic_hud != after.diagnostic_hud) remember(&Doc::diagnostic_hud);
     remember(&Doc::lighting);
     remember(&Doc::tone_mapper);
     remember(&Doc::lod_fade);

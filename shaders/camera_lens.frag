@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "ocean_surface.glsl"
 
 layout(location = 0) out vec4 outColor;
 layout(set = 0, binding = 5) uniform sampler2D hdrCopy;
@@ -8,6 +10,16 @@ layout(set = 0, binding = 13, std140) uniform Frame {
     mat4 inverseViewProjection;
     vec4 globalRotation;
     vec4 cameraPosition;
+    vec4 sunDirectionIntensity;
+    vec4 sunColorSkyYaw;
+    vec4 skyAmbient;
+    mat4 lightViewProjection;
+    vec4 shadowMapParameters;
+    mat4 unjitteredViewProjection;
+    mat4 previousUnjitteredViewProjection;
+    vec4 oceanParameters;
+    vec4 oceanColorDepth;
+    vec4 oceanDirectionTransparency;
 } frame;
 layout(push_constant) uniform Lens {
     vec4 extentNearFar;
@@ -24,6 +36,57 @@ vec2 sampleUv(vec2 pixel) {
 float viewDepth(vec2 uv) {
     float n = lens.extentNearFar.z, f = lens.extentNearFar.w;
     return n * f / (n + textureLod(sceneDepth, uv, 0).r * (f - n));
+}
+
+vec3 shorelineReflection(vec2 pixel, vec3 color) {
+    vec2 ndc = pixel / lens.extentNearFar.xy * 2.0 - 1.0;
+    float depth = texelFetch(sceneDepth, ivec2(pixel), 0).r;
+    vec4 h = frame.inverseViewProjection * vec4(ndc, depth, 1.0);
+    vec3 world = h.xyz / max(h.w, 1e-7);
+    vec3 incident = normalize(world - frame.cameraPosition.xyz);
+    float level = frame.oceanParameters.x;
+    // Match the footprint used to intersect the displaced surface, including at grazing angles.
+    vec2 plane = frame.cameraPosition.xz + incident.xz *
+        ((level - frame.cameraPosition.y) / min(incident.y, -0.00001));
+    float footprint = max(length(dFdx(plane)), length(dFdy(plane)));
+    if (depth == 0.0 || incident.y >= 0.0 || abs(world.y - level) > 0.5 * frame.oceanParameters.z + 0.005)
+        return color;
+    vec3 wave = oceanSurface(world.xz, footprint, smoothstep(0.0, 0.10, -incident.y),
+                             frame.oceanParameters, frame.oceanDirectionTransparency.xy);
+    if (abs(world.y - level - wave.x) > 0.004) return color;
+    vec3 normal = normalize(vec3(-wave.y, 1.0, -wave.z));
+    vec3 reflected = reflect(incident, normal);
+    if (reflected.y <= 0.01) return color;
+    float stepLength = 0.16;
+    vec3 start = world + normal * 0.06;
+    vec4 previousClip = frame.viewProjection * vec4(start, 1.0);
+    vec4 clipStep = frame.viewProjection * vec4(reflected, 0.0);
+    for (int i = 0; i < 34; ++i) {
+        vec4 clip = previousClip + clipStep * stepLength;
+        if (clip.w <= 0.0) break;
+        vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+        if (any(lessThanEqual(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) break;
+        float sceneZ = viewDepth(sampleUv(uv * lens.extentNearFar.xy));
+        if (clip.w >= sceneZ && previousClip.w <= sceneZ + max(0.12, 0.014 * sceneZ)) {
+            // Refine against reprojected depth to avoid pasting foreground silhouettes onto the sea.
+            vec4 lo = previousClip, hi = clip;
+            for (int j = 0; j < 4; ++j) {
+                vec4 mid = (lo + hi) * 0.5;
+                vec2 q = (mid.xy / mid.w * 0.5 + 0.5) * lens.extentNearFar.xy;
+                if (mid.w > viewDepth(sampleUv(q))) hi = mid; else lo = mid;
+            }
+            uv = hi.xy / hi.w * 0.5 + 0.5;
+            vec2 hit = sampleUv(uv * lens.extentNearFar.xy);
+            if (abs(hi.w - viewDepth(hit)) > max(0.15, 0.018 * hi.w)) return color;
+            vec2 edge = min(uv, 1.0 - uv);
+            float fade = smoothstep(0.0, 0.05, min(edge.x, edge.y));
+            float fresnel = 0.0204 + 0.9796 * pow(1.0 - max(dot(-incident, normal), 0.0), 5.0);
+            return mix(color, textureLod(hdrCopy, hit, 0).rgb, lens.time.y * fade * fresnel);
+        }
+        previousClip = clip;
+        stepLength *= 1.17;
+    }
+    return color;
 }
 
 void main() {
@@ -44,6 +107,7 @@ void main() {
         transmission = exp(-min(waterDistance, 150.0) * vec3(0.15, 0.055, 0.032));
     }
     vec3 color = textureLod(hdrCopy, sampleUv(pixel), 0).rgb;
+    if (lens.time.y > 0.0) color = shorelineReflection(pixel, color);
     float radius = clamp(lens.focusRadiusBloomWater.y *
         abs(1.0 - lens.focusRadiusBloomWater.x / z), 0.0, 12.0);
     if (radius >= 0.5) {

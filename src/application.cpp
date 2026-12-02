@@ -75,6 +75,7 @@ using Json = nlohmann::json;
         {"present_ms", timings.present_ms},
         {"gpu_frame_ms", timings.gpu_frame_ms},
         {"gpu_geometry_ms", timings.gpu_geometry_ms},
+        {"gpu_hair_color_ms", timings.gpu_hair_color_ms},
         {"gpu_light_culling_ms", timings.gpu_light_culling_ms},
         {"gpu_workload_ms", timings.gpu_workload_ms},
         {"gpu_shadow_ms", timings.gpu_shadow_ms},
@@ -497,6 +498,55 @@ void Application::load_canonical_scene() {
 }
 
 void Application::bind_game_ui_callbacks() noexcept {
+    gameplay_renderer_bridge_.video = {
+        .context = this,
+        .query = [](void* ctx) noexcept {
+            auto& app = *static_cast<Application*>(ctx);
+            auto& renderer = app.renderer_;
+            GameVideoSettings settings;
+            settings.fullscreen = app.fullscreen_;
+            if (!settings.fullscreen)
+                SDL_GetWindowSize(app.window_.get(), &settings.window_size.x, &settings.window_size.y);
+            settings.vsync = std::string_view(renderer.present_mode_name()) == "FIFO";
+            const auto aa = renderer.anti_aliasing();
+            settings.anti_aliasing = aa.method;
+            settings.smaa_mode = aa.smaa_mode;
+            // The atlas is resized on the next draw. Persist the accepted setting immediately.
+            settings.shadow_resolution = renderer.lighting_settings().shadow_resolution;
+            settings.bloom = renderer.bloom_enabled();
+            return settings;
+        },
+        .apply = [](void* ctx, const GameVideoSettings& wanted) {
+            auto& app = *static_cast<Application*>(ctx);
+            auto& renderer = app.renderer_;
+            const auto current = app.gameplay_renderer_bridge_.video.query(ctx);
+            if ((wanted.window_size != glm::ivec2(0) &&
+                 (wanted.window_size.x < 320 || wanted.window_size.y < 200 ||
+                  wanted.window_size.x > 16384 || wanted.window_size.y > 16384)) ||
+                !renderer.supports_shadow_resolution(wanted.shadow_resolution)) return false;
+            if (wanted.anti_aliasing == AntiAliasingMethod::smaa && wanted.smaa_mode != current.smaa_mode &&
+                !renderer.set_smaa_mode(wanted.smaa_mode)) return false;
+            if (wanted.anti_aliasing != current.anti_aliasing &&
+                !renderer.set_anti_aliasing(wanted.anti_aliasing)) return false;
+            if (wanted.shadow_resolution != current.shadow_resolution) {
+                auto lighting = renderer.lighting_settings();
+                lighting.shadow_resolution = wanted.shadow_resolution;
+                if (!renderer.set_lighting_settings(lighting)) return false;
+            }
+            if (wanted.bloom != current.bloom && !renderer.set_bloom_enabled(wanted.bloom)) return false;
+            if (wanted.vsync != current.vsync) renderer.set_vsync(wanted.vsync);
+            if (wanted.fullscreen != current.fullscreen) {
+                if (!SDL_SetWindowFullscreen(app.window_.get(), wanted.fullscreen)) return false;
+                app.fullscreen_ = wanted.fullscreen;
+                SDL_SyncWindow(app.window_.get());
+            }
+            if (!wanted.fullscreen && wanted.window_size != glm::ivec2(0) && wanted.window_size != current.window_size) {
+                if (!SDL_SetWindowSize(app.window_.get(), wanted.window_size.x, wanted.window_size.y)) return false;
+                SDL_SyncWindow(app.window_.get());
+            }
+            return (std::string_view(renderer.present_mode_name()) == "FIFO") == wanted.vsync;
+        }
+    };
     const GameUiHostCallbacks callbacks{
         .user_data = this,
         .query_host_state = [](void* const ud, GameUiHostState& out_state) noexcept {
@@ -1513,9 +1563,7 @@ void Application::execute_mcp_command(const McpCommand& command) {
         const glm::vec3 forward = camera_.forward();
         const AntiAliasingSettings anti_aliasing =
             renderer_.anti_aliasing();
-        succeed(
-            "live engine state",
-            Json{
+        Json state{
                 {"running", running_},
                 {"mcp_running", mcp_server_.running()},
                 {"audio_hardware_output", audio_engine_.hardware_output_active()},
@@ -1733,7 +1781,19 @@ void Application::execute_mcp_command(const McpCommand& command) {
                      {"forward", Json::array({forward.x, forward.y, forward.z})},
                  }},
                 {"virtual_keys_held", mcp_keys_down_.count()},
-            });
+            };
+        const auto draw_info = [&](bool skinned_only) {
+            Json draws = Json::array();
+            for (const auto& draw : renderer_.visible_model_lods(skinned_only)) {
+                const auto node = scene_.node(draw.node);
+                if (node) draws.push_back({{"node", node->get().name}, {"material", draw.material},
+                                           {"lod", draw.level}, {"triangles", draw.triangles}});
+            }
+            return draws;
+        };
+        if (command.enabled) state["render"]["cpu_skinned_lod_draws"] = draw_info(true);
+        if (command.include_model_draws) state["render"]["cpu_model_draws"] = draw_info(false);
+        succeed("live engine state", std::move(state));
         return;
     }
     case McpCommandType::debug_get_metrics: {

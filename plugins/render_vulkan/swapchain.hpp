@@ -28,11 +28,12 @@ public:
         VulkanContext& context,
         SDL_Window* window,
         VkPresentModeKHR preferred_mode,
-        bool enable_screenshot_capture);
+        bool enable_screenshot_capture, std::uint32_t offscreen_frame_count = 0);
     // False means the surface is temporarily empty; the active generation stays owned.
     [[nodiscard]] bool recreate(VkPresentModeKHR preferred_mode);
     void shutdown() noexcept;
 
+    [[nodiscard]] bool is_offscreen() const noexcept { return offscreen_frame_count_ != 0; }
     [[nodiscard]] VkSwapchainKHR handle() const noexcept { return swapchain_; }
     [[nodiscard]] VkFormat color_format() const noexcept { return color_format_; }
     [[nodiscard]] VkFormat depth_format() const noexcept { return depth_format_; }
@@ -64,6 +65,10 @@ public:
 
 private:
     [[nodiscard]] bool create(VkPresentModeKHR preferred_mode);
+    bool create_offscreen();
+    void create_views_and_depth(std::uint32_t actual_image_count);
+    std::uint32_t offscreen_frame_count_ = 0;
+    std::vector<VmaAllocation> offscreen_allocations_{};
     void destroy_resources(VkSwapchainKHR swapchain) noexcept;
     [[nodiscard]] VkSurfaceFormatKHR choose_surface_format(
         std::span<const VkSurfaceFormatKHR> formats) const;

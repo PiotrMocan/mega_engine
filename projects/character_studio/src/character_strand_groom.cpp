@@ -331,7 +331,18 @@ void collide_scalp_strand_point(
     const float push_sign = (preferred_side_sign != 0.0F)
         ? preferred_side_sign
         : ((rel_x >= 0.0F) ? 1.0F : -1.0F);
-    if (p.z > col.eye_l.z - 0.022F * hs &&
+    if (hair_style == HairStyle::bob || hair_style == HairStyle::ponytail) {
+        // A square face keep-out used to snap successive points to the same X
+        // at brow height. Round its forehead and temple boundaries continuously.
+        const float below_brow = 1.F - smoothstep_local(p.y - col.eye_l.y, .002F * hs, .077F * hs);
+        const float in_front = smoothstep_local(p.z - col.eye_l.z, -.044F * hs, -.006F * hs);
+        const float jaw = smoothstep_local(col.eye_l.y - p.y, .035F * hs, .11F * hs);
+        const float width = glm::mix(.065F, .046F, jaw) * hs * below_brow * in_front;
+        if (std::abs(rel_x) < width) {
+            const float side = std::abs(rel_x) > .014F * hs ? std::copysign(1.F, rel_x) : push_sign;
+            p.x = col.cranium_center.x + side * width;
+        }
+    } else if (p.z > col.eye_l.z - 0.022F * hs &&
         p.y < col.eye_l.y + 0.048F * hs &&
         p.y > col.eye_l.y - 0.088F * hs) {
         const float lower_t = smoothstep_local(col.eye_l.y - p.y, 0.0F, 0.070F * hs);
@@ -526,6 +537,9 @@ void emit_twisted_ribbon_strand(
         return;
     }
     const std::size_t n = pts.size();
+    out.groom.curves.push_back({static_cast<std::uint32_t>(out.groom.points.size()),
+        static_cast<std::uint32_t>(n), clump_id});
+    out.groom.points.insert(out.groom.points.end(), pts.begin(), pts.end());
     const std::uint32_t base_v = static_cast<std::uint32_t>(out.vertices.size());
 
     // Initial orthogonal frame perpendicular to root tangent
@@ -787,6 +801,8 @@ void generate_scalp_groom(
 
     const float s = col.head_scale;
     const glm::vec3 head_c = col.cranium_center;
+    out.groom.scalp_center = head_c;
+    out.groom.scalp_radii = col.cranium_radii;
     const CharacterGroomSettings settings = sanitize_character_groom_settings(in.settings);
     // A polygon's flat normal must not create a visible patch of differently directed follicles.
     std::vector<glm::vec3> scalp_normals(in.body_positions.size(), glm::vec3(0.0F));
@@ -823,10 +839,20 @@ void generate_scalp_groom(
     const glm::vec3 crown_whorl(0.016F * s, in.crown_y - 0.032F * s, head_c.z - 0.052F * s);
     const glm::vec3 pony_tie(0.0F, in.eye_l.y + 0.024F * s, head_c.z - col.cranium_radii.z - 0.028F * s);
 
+    // A graduated cut follows the part and the curvature of the head. Shared by
+    // the guides and their interpolated children so the hem keeps its layers.
+    const auto bob_hem = [&](const glm::vec3& root, float back) {
+        const float upper = smoothstep_local(root.y - in.eye_l.y, .018F * s, .085F * s);
+        const float angle = std::atan2(root.x - head_c.x, root.z - head_c.z);
+        const float layer = upper * (.009F + .004F * std::cos(5.F * angle + .6F));
+        return root.y - settings.length *
+            (root.y - in.chin_y - (.002F + .028F * back + layer) * s);
+    };
+
     // Filter scalp roots for mohawk crest width if needed, or spawn short buzz on sides
     constexpr std::uint32_t guide_substeps = 4U;
     struct GuideCurve {
-        std::array<glm::vec3, 29U> pts{};
+        std::array<glm::vec3, 49U> pts{};
         std::uint32_t segs = 6U;
         glm::vec3 root_normal{0.0F, 1.0F, 0.0F};
         float half_w = 0.0014F;
@@ -840,7 +866,7 @@ void generate_scalp_groom(
 
     const bool long_style = (in.hair_style == HairStyle::bob || in.hair_style == HairStyle::ponytail);
     const std::uint32_t segs = long_style
-        ? 7U
+        ? (in.detail_tier == CharacterDetailTier::high ? 12U : 7U)
         : (in.hair_style == HairStyle::short_crop ? 5U : 6U);
     const std::uint32_t guide_segs = segs * guide_substeps;
 
@@ -956,8 +982,7 @@ void generate_scalp_groom(
         const float front_factor =
             clamp_f((start.z - head_c.z) / std::max(0.04F, col.cranium_radii.z), -1.0F, 1.0F);
         const float back_grad = smoothstep_local(-front_factor, -0.05F, 0.65F);
-        const float bob_hem_y = start.y - settings.length *
-            (start.y - (in.chin_y + (0.006F + 0.026F * back_grad) * s));
+        const float bob_hem_y = bob_hem(start, back_grad);
         g.hem_y = bob_hem_y;
 
         if (in.hair_style == HairStyle::bob) {
@@ -979,7 +1004,7 @@ void generate_scalp_groom(
         if (in.hair_style == HairStyle::short_crop) {
             length_m = glm::mix(
                 0.012F,
-                0.026F + 0.009F * std::max(0.0F, front_factor),
+                0.030F + 0.012F * std::max(0.0F, front_factor),
                 short_top_blend) * s * rng.next_float(0.92F, 1.08F);
             g.half_w = 0.00068F * s;
             g.children = 32U;
@@ -1003,14 +1028,17 @@ void generate_scalp_groom(
             g.children = 10U;
             g.clump_radius = 0.0055F * s;
         } else if (in.hair_style == HairStyle::spiky) {
-            length_m = (0.036F + 0.048F * height_norm) * s * rng.next_float(0.84F, 1.16F);
+            const float top = smoothstep_local(start.y - in.eye_l.y, .010F * s, .063F * s);
+            const float sweep = .5F + .5F * std::cos(48.F * (start.x - head_c.x) / s +
+                                                   32.F * (start.z - head_c.z) / s);
+            length_m = glm::mix(.012F, .044F + .024F * sweep, top) * s * rng.next_float(.87F, 1.12F);
             g.half_w = 0.00095F * s;
             g.children = 9U;
             g.clump_radius = 0.0042F * s;
         } else if (in.hair_style == HairStyle::mohawk) {
             const bool crest = std::abs(start.x - head_c.x) < 0.032F * s;
             length_m = crest
-                ? glm::mix(0.0095F, 0.070F + 0.028F * std::max(0.0F, front_factor + 0.4F),
+                ? glm::mix(0.0095F, 0.046F + 0.029F * std::max(0.0F, front_factor + 0.4F),
                     smoothstep_local(start.y - in.eye_l.y, -0.010F * s, 0.045F * s)) * s * rng.next_float(0.88F, 1.14F)
                 : 0.0095F * s * rng.next_float(0.85F, 1.15F);
             g.half_w = crest ? 0.00105F * s : 0.00072F * s;
@@ -1023,6 +1051,51 @@ void generate_scalp_groom(
         }
         // Integrate at short steps so collision projection does not turn a 3 cm step into a crown spike.
         // Only the guides use these substeps; the shipped ribbon vertex/index budget stays unchanged.
+        if (in.hair_style == HairStyle::bob) {
+            // Comb each panel around the fitted skull from its actual part to a
+            // common shoulder, then graduate the hem. A continuous meridian avoids
+            // the crease caused by changing direction abruptly at eyebrow height.
+            const auto rel = (start - col.cranium_center) / col.cranium_radii;
+            const auto local = safe_normalize(rel, root.normal);
+            const float yaw = std::atan2(rel.x, rel.z);
+            const float toward_face = glm::smoothstep(-.25F, .86F, local.z);
+            const float yaw_out = yaw + sweep_dir * toward_face *
+                std::max(0.F, 1.22F - std::abs(yaw)) + .13F * std::sin(yaw);
+            const float latitude = std::acos(glm::clamp(local.y, -1.F, 1.F));
+            const float turn = std::max(0.F, 1.56F - latitude);
+            const float arc = col.cranium_radii.y * turn + col.cranium_radii.x *
+                std::abs(yaw_out - yaw) * std::sin(latitude) * .7F;
+            const float shoulder_y = std::min(start.y, col.cranium_center.y);
+            const float fall = std::max(.012F * s, shoulder_y - bob_hem_y);
+            const float span = arc / std::max(.001F * s, arc + fall);
+            const float layer = .5F + .5F * std::cos(5.F * yaw + .8F);
+            const glm::vec3 radial_end(std::sin(yaw_out), 0.F, std::cos(yaw_out));
+            const glm::vec3 radius = col.cranium_radii + glm::vec3((.004F + .006F * layer) * s);
+            const glm::vec3 exit = glm::vec3(col.cranium_center.x, shoulder_y, col.cranium_center.z) +
+                radial_end * radius;
+            for (unsigned k = 1; k <= guide_segs; ++k) {
+                const float t = static_cast<float>(k) / guide_segs;
+                glm::vec3 p;
+                if (t < span) {
+                    const float u = t / span;
+                    const float lat = latitude + turn * u;
+                    const float az = glm::mix(yaw, yaw_out, glm::smoothstep(0.F, 1.F, u));
+                    const glm::vec3 n(std::sin(az) * std::sin(lat), std::cos(lat), std::cos(az) * std::sin(lat));
+                    p = col.cranium_center + radius * n +
+                        (start - col.cranium_center - radius * local) * (1.F - glm::smoothstep(0.F, 1.F, u));
+                    p.y = std::min(p.y, in.crown_y + .014F * s);
+                } else {
+                    const float u = (t - span) / std::max(1.F - span, .001F);
+                    p = (span > .01F ? exit : start) - glm::vec3(0, fall * u, 0);
+                    p += radial_end * s * (.005F * std::sin(3.141593F * u) - .013F * u * u);
+                    p.z -= s * (.004F + .008F * layer) * u * u;
+                }
+                collide_scalp_strand_point(p, col, .0015F, in.hair_style, sweep_dir);
+                g.pts[k] = p;
+            }
+            guides.push_back(g);
+            continue;
+        }
         const float seg_len = length_m / static_cast<float>(guide_segs);
         glm::vec3 cur = start;
         glm::vec3 radial = safe_normalize(start - head_c, root.normal);
@@ -1058,57 +1131,21 @@ void generate_scalp_groom(
             if (in.hair_style == HairStyle::short_crop) {
                 const glm::vec3 temple_down(0.0F, -0.92F, -0.24F);
                 const glm::vec3 top_flow(short_sweep_x * (1.0F - 0.25F * tk), -0.05F, -0.80F);
-                const glm::vec3 base_flow = glm::mix(temple_down, top_flow, short_top_blend);
+                const float whorl = short_top_blend * std::exp(-glm::dot(to_whorl, to_whorl) / (.0030F * s * s));
+                const glm::vec3 base_flow = glm::mix(temple_down, top_flow, short_top_blend) + .63F * whorl * swirl;
                 const float out_lift = (0.02F + 0.10F * short_top_blend) * (1.0F - tk * 0.65F);
                 glm::vec3 tang_flow = base_flow - surf_out * glm::dot(base_flow, surf_out);
                 desired = safe_normalize(tang_flow + surf_out * out_lift, glm::vec3(0.0F, -1.0F, 0.0F));
-            } else if (in.hair_style == HairStyle::bob) {
-                glm::vec3 flow{};
-                if (cur.y > in.eye_l.y + 0.012F * s) {
-                    const float temple_clear =
-                        1.0F - smoothstep_local(std::abs(cur.x - head_c.x), 0.048F * s, 0.070F * s);
-                    const float front_push = smoothstep_local(front_factor, -0.05F, 0.55F);
-                    const float part_ramp = is_part_bridge
-                        ? (0.12F + 0.88F * smoothstep_local(tk, 0.14F, 0.48F))
-                        : (0.20F + 0.80F * smoothstep_local(tk, 0.08F, 0.42F));
-                    const float arch_fwd = is_front_part_bridge
-                        ? (0.14F * front_push * (1.0F - smoothstep_local(tk, 0.16F, 0.40F)))
-                        : 0.0F;
-                    flow = glm::vec3(
-                        sweep_dir * part_ramp * (0.58F + 1.05F * front_push * temple_clear),
-                        -0.80F,
-                        -0.16F - 0.30F * front_push * temple_clear + arch_fwd) +
-                        swirl * (0.08F * (1.0F - tk));
-                    flow -= surf_out * glm::dot(flow, surf_out);
-                    flow += surf_out * (0.065F * (1.0F - tk));
-                } else {
-                    const float x_cur_sign = ((cur.x - head_c.x) >= 0.0F) ? 1.0F : -1.0F;
-                    const float abs_rx = std::abs(cur.x - head_c.x);
-                    const bool in_front_zone = (cur.z > head_c.z + 0.005F * s);
-                    flow = glm::vec3(0.0F, -1.0F, in_front_zone ? -0.26F : -0.10F);
-                    if (in_front_zone && abs_rx < 0.064F * s) {
-                        flow.x += x_cur_sign * 0.42F;
-                    } else if (!in_front_zone) {
-                        if (abs_rx > col.cranium_radii.x + 0.012F * s) {
-                            flow.x -= x_cur_sign * 0.38F;
-                        } else if (cur.y < in.eye_l.y - 0.025F * s && abs_rx > col.face_radii.x + 0.010F * s) {
-                            flow.x -= x_cur_sign * 0.28F;
-                        } else if (tk > 0.62F && abs_rx > 0.054F * s) {
-                            flow.x -= x_cur_sign * 0.14F;
-                        }
-                    }
-                }
-                desired = safe_normalize(flow, glm::vec3(0.0F, -1.0F, 0.0F));
             } else if (in.hair_style == HairStyle::ponytail) {
                 const glm::vec3 to_tie = safe_normalize(pony_tie - cur, glm::vec3(0.0F, 0.0F, -1.0F));
                 desired = safe_normalize(to_tie + root.normal * (0.30F * (1.0F - tk)), glm::vec3(0.0F, 0.0F, -1.0F));
             } else if (in.hair_style == HairStyle::spiky) {
-                const glm::vec3 flare = safe_normalize(radial + glm::vec3(side_sign * 0.22F, 0.65F, 0.35F * front_factor), root.normal);
+                const glm::vec3 flare = safe_normalize(radial + glm::vec3(side_sign * .15F + .22F * std::sin(36.F * (start.z - head_c.z) / s), .65F, -.32F + .25F * front_factor), root.normal);
                 desired = glm::mix(root.normal, flare, tk * 0.85F);
             } else if (in.hair_style == HairStyle::mohawk) {
                 const bool crest = std::abs(start.x - head_c.x) < 0.032F * s;
                 if (crest) {
-                    desired = safe_normalize(glm::vec3((start.x - head_c.x) * 1.4F, 1.0F - 0.25F * tk, 0.28F * front_factor) + root.normal * 0.65F, glm::vec3(0.0F, 1.0F, 0.0F));
+                    desired = safe_normalize(glm::vec3((start.x - head_c.x) * 1.4F, 1.0F - 0.25F * tk, -.42F * tk + .22F * front_factor) + root.normal * 0.65F, glm::vec3(0.0F, 1.0F, 0.0F));
                 } else {
                     desired = safe_normalize(glm::vec3(0.0F, -0.75F, 0.0F) + root.normal * 0.55F, root.normal);
                 }
@@ -1152,9 +1189,9 @@ void generate_scalp_groom(
                 const float tk = static_cast<float>(k) / static_cast<float>(guide_segs);
                 const float spread = 1.0F + 2.3F * smoothstep_local(tk, 0.05F, 0.65F);
                 const glm::vec3 swirl_off(
-                    std::cos(ang + tk * 0.65F) * rad * spread * 0.18F,
+                    (.15F + rad / (.011F * s)) * .16F * spread * std::cos(ang + tk * 1.8F) + .14F * std::sin(tk * 5.F),
                     -1.0F,
-                    -0.38F * (1.0F - tk) + std::sin(ang) * rad * spread * 0.14F);
+                    -.56F * (1.F - tk) + .19F * tk + .10F * spread * std::sin(ang + tk * 1.8F));
                 cur += safe_normalize(swirl_off, glm::vec3(0.0F, -1.0F, 0.0F)) * step_len;
                 collide_scalp_strand_point(cur, col, 0.0035F, in.hair_style, tail_side);
                 g.pts[k] = cur;
@@ -1228,8 +1265,8 @@ void generate_scalp_groom(
             float tip_scale, float phase, float twist, const CookedSkinVertex& skin, glm::vec3 root_normal,
             bool movable) {
         constexpr float skin_margin = 0.00035F;
-        std::array<float, 8> travel{};
-        std::array<CookedSkinVertex, 8> skins{};
+        std::array<float, 13> travel{};
+        std::array<CookedSkinVertex, 13> skins{};
         skins.fill(skin);
         assert(points.size() <= skins.size());
         const bool dynamic = settings.physics && movable;
@@ -1310,6 +1347,14 @@ void generate_scalp_groom(
         }
         emit_twisted_ribbon_strand(points, cid, width, tip_scale, phase, twist, head_c, skin, out,
             root_normal, std::span<const CookedSkinVertex>(skins).first(points.size()));
+        // Roots below the growth boundary and along the part have much less
+        // neighboring coverage. Preserve individual fibers at these locations.
+        const auto root = points.front();
+        const float boundary = 1.F - character_scalp_growth_weight(root - glm::vec3(0, .009F * s, 0),
+            in.gender, in.head_center, in.eye_l.y, in.neck_center.y, s);
+        const float part = (1.F - smoothstep_local(std::abs(root.x - part_anchor.x), .004F * s, .018F * s)) *
+            smoothstep_local(root.y, in.crown_y - .045F * s, in.crown_y - .016F * s);
+        out.groom.curves.back().edge_weight = std::max(boundary, part);
         ++out.scalp_strand_count;
     };
 
@@ -1394,8 +1439,7 @@ void generate_scalp_groom(
             const float front_factor_f =
                 clamp_f((foll_root.z - head_c.z) / std::max(0.04F, col.cranium_radii.z), -1.0F, 1.0F);
             const float back_grad_f = smoothstep_local(-front_factor_f, -0.05F, 0.65F);
-            foll_hem_y = foll_root.y - settings.length *
-                (foll_root.y - (in.chin_y + (0.006F + 0.026F * back_grad_f) * s));
+            foll_hem_y = bob_hem(foll_root, back_grad_f);
             float guide_drop = 0.0F;
             for (std::uint32_t slot = 0U; slot < top_cnt; ++slot) {
                 const GuideCurve& gg = guides[top_idx[slot]];
@@ -1462,6 +1506,16 @@ void generate_scalp_groom(
                 delta *= len_scale;
             }
             const float wave = is_flyaway ? (std::sin(tk * 6.5F + sp_ang) * 0.0005F * s) : 0.0F;
+            // The side panels wrap back over the ear, then roll under toward
+            // the nape. Adjacent roots share this shape without coincident tips.
+            if (in.hair_style == HairStyle::bob) {
+                const float side = smoothstep_local(std::abs(foll_root.x - head_c.x), .015F * s, .065F * s);
+                const float layer = .5F + .5F * std::sin((foll_root.z - head_c.z) * 72.F / s);
+                const float mid = std::sin(3.141593F * tk);
+                delta += foll.normal * (.007F + .007F * layer) * mid * s;
+                delta.z -= side * (.014F + .012F * layer) * mid * s;
+                delta.x -= foll_side_sign * side * .007F * smoothstep_local(tk, .65F, 1.F) * s;
+            }
             glm::vec3 cur = foll_root + delta +
                 clump_offset * (settings.clumping * 0.45F * tk * tk) +
                 sp_dir * (sp_rad * smoothstep_local(tk, 0.0F, 1.0F) + wave * tk);
@@ -1475,7 +1529,7 @@ void generate_scalp_groom(
             if (in.hair_style == HairStyle::bob ||
                 in.hair_style == HairStyle::short_crop ||
                 in.hair_style == HairStyle::ponytail) {
-                cur.y = std::min(cur.y, in.crown_y + 0.009F * s);
+                cur.y = std::min(cur.y, in.crown_y + (in.hair_style == HairStyle::bob ? .018F : .009F) * s);
             }
             if (!long_style && cur.z > col.eye_l.z - 0.024F * s &&
                 cur.y < col.eye_l.y + 0.020F * s && cur.y > col.eye_l.y - 0.088F * s &&

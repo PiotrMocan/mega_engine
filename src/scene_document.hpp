@@ -189,6 +189,7 @@ struct SceneRenderView {
     bool terrain_visible = false;
     bool sky_visible = false;
     bool sun_visible = false;
+    bool diagnostic_hud = true;
     bool ocean_visible = false;
     float ocean_height = 0.0F;
     OceanSettings ocean{};
@@ -219,6 +220,7 @@ public:
     // Explicit opt-in preserves legacy documents containing placeholder camera nodes.
     std::vector<SublevelReference> sublevels{};
     SceneNodeId startup_camera{};
+    bool diagnostic_hud = true;
     std::optional<LightingSettings> lighting{};
     std::optional<ToneMapper> tone_mapper{};
     std::optional<LodFadePattern> lod_fade{};

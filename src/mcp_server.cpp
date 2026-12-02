@@ -437,8 +437,8 @@ void append_weather_tools(Json& tools) {
     tools.push_back(tool_definition(
         "debug.get_state",
         "Get live engine state",
-        "Return renderer, window, camera, and control-plane state.",
-        object_schema(),
+        "Return renderer, window, camera, and control-plane state. Optionally include CPU model draw triangles and LODs per instance, for all models or just skinned actors.",
+        object_schema({{"skinned_lods", {{"type", "boolean"}}}, {"model_draws", {{"type", "boolean"}}}}),
         true,
         false,
         true));
@@ -5004,7 +5004,15 @@ void append_weather_tools(Json& tools) {
     }
     if (name == "debug.get_state") {
         command.type = McpCommandType::debug_get_state;
-        return require_empty();
+        if (!only_keys(arguments, {"skinned_lods", "model_draws"}) ||
+            (arguments.contains("skinned_lods") && !arguments["skinned_lods"].is_boolean()) ||
+            (arguments.contains("model_draws") && !arguments["model_draws"].is_boolean())) {
+            error = "skinned_lods and model_draws must be booleans";
+            return false;
+        }
+        command.enabled = arguments.value("skinned_lods", false);
+        command.include_model_draws = arguments.value("model_draws", false);
+        return true;
     }
     if (name == "debug.get_metrics") {
         command.type = McpCommandType::debug_get_metrics;

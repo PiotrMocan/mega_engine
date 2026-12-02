@@ -1,4 +1,5 @@
 #include "character_surface_picker.hpp"
+#include "character_game_mesh.hpp"
 
 #include <meshoptimizer.h>
 #include <glm/gtc/type_ptr.hpp>
@@ -227,8 +228,19 @@ std::optional<CharacterSurfaceHit> CharacterSurfacePicker::pick(glm::vec3 origin
     };
     hit.bind_position = hit.anchor.position({});
     hit.bind_normal = normal(hit.anchor.points);
+    glm::vec2 paint_uv{uv.x, 1.0F - uv.y};
+    if (best.target == CharacterPaintTarget::hair) {
+        const auto part = std::ranges::find_if(mesh_.submeshes, [&](const auto& sub) {
+            return best.first >= sub.first_index && best.first - sub.first_index < sub.index_count;
+        });
+        const bool fitted = part != mesh_.submeshes.end() && part->material_index < mesh_.submeshes.size() &&
+            mesh_.submeshes[part->material_index].name == "hairstyle";
+        if (fitted) paint_uv.x *= 360.F / 512.F;
+        else paint_uv = uv.x < 1.F ? hair_card_paint_uv(paint_uv)
+                                   : glm::vec2((std::floor(uv.x) - .5F)/512.F, paint_uv.y);
+    }
     hit.visible = {true, best.distance, origin + direction * best.distance, normal(p),
-        {uv.x, 1.0F - uv.y}, best.target, best.first / 3U};
+        paint_uv, best.target, best.first / 3U};
     return hit;
 }
 

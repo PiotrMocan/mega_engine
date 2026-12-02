@@ -531,7 +531,7 @@ CliParseResult parse_cli_options(int argc, const char* const* argv) {
             argument.name == "--fog-base-height" || argument.name == "--fog-start" ||
             argument.name == "--fog-distance" || argument.name == "--fog-max-opacity" ||
             argument.name == "--fog-color-r" || argument.name == "--fog-color-g" ||
-            argument.name == "--fog-color-b") {
+            argument.name == "--fog-color-b" || argument.name == "--fog-sun-scattering") {
             if (!take_value(argument, index, argc, argv, value, result.error)) return result;
             double number = 0.0;
             if (!parse_finite_double(value, number) || std::abs(number) > 100'000.0) {
@@ -559,6 +559,9 @@ CliParseResult parse_cli_options(int argc, const char* const* argv) {
             } else if (argument.name == "--fog-max-opacity") {
                 fog.maximum_opacity = scalar;
                 overrides.maximum_opacity = true;
+            } else if (argument.name == "--fog-sun-scattering") {
+                fog.sun_scattering = scalar;
+                overrides.sun_scattering = true;
             } else if (argument.name == "--fog-color-r") {
                 fog.color[0] = scalar;
                 overrides.color[0] = true;
@@ -1155,6 +1158,7 @@ FogSettings resolve_scene_fog(
     if (overrides.base_height) result.base_height = options.fog.base_height;
     if (overrides.start_distance) result.start_distance = options.fog.start_distance;
     if (overrides.maximum_distance) result.maximum_distance = options.fog.maximum_distance;
+    if (overrides.sun_scattering) result.sun_scattering = options.fog.sun_scattering;
     if (overrides.maximum_opacity) result.maximum_opacity = options.fog.maximum_opacity;
     for (std::size_t channel = 0U; channel < overrides.color.size(); ++channel) {
         if (overrides.color[channel]) result.color[channel] = options.fog.color[channel];
@@ -1258,6 +1262,7 @@ std::string cli_usage(std::string_view executable_name) {
                   "  --fog-base-height N        World Y of the fog base (0)\n"
                   "  --fog-start N              Clear distance from camera (10)\n"
                   "  --fog-distance N           Maximum ray distance, > start (1000)\n"
+                  "  --fog-sun-scattering 0..8  Shadowed directional in-scattering (0)\n"
                   "  --fog-max-opacity 0..1     Maximum fog opacity (0.95)\n"
                   "  --fog-color-r/g/b 0..16    Linear HDR color channels (0.55/0.65/0.8)\n"
                   "  --gi voxel|off             Dynamic diffuse GI (voxel by default)\n"

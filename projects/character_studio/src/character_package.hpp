@@ -394,7 +394,34 @@ struct CharacterHeadSkinPatch {
     std::array<std::uint32_t, 3> mesh_corners;
 };
 
+// Root-to-tip points after scalp contact and grooming, in character-local space.
+// The paired preview vertices carry transported frames, pigment and skin weights.
+struct CharacterHairCurve {
+    std::uint32_t first_point{};
+    std::uint32_t point_count{};
+    std::uint32_t clump{};
+    float edge_weight{};
+};
+
+struct CharacterGroomCurves {
+    glm::vec3 scalp_center{};
+    glm::vec3 scalp_radii{1.F};
+    std::vector<CharacterHairCurve> curves{};
+    std::vector<glm::vec3> points{};
+};
+
+struct CharacterFittedHair {
+    std::vector<CookedModelVertex> vertices{};
+    std::vector<CookedSkinVertex> skin{};
+    std::vector<std::uint32_t> indices{};
+    std::vector<std::uint8_t> fiber_map{};
+    std::uint32_t primary_count{};
+    float density = 1.F;
+};
+
 struct CharacterMeshBuildResult {
+    CharacterFittedHair fitted_hair{};
+    CharacterGroomCurves groom{};
     CookedSkeletonAsset skeleton{};
     std::vector<CookedModelVertex> vertices{};
     std::vector<CookedSkinVertex> skin_vertices{};

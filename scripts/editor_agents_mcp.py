@@ -98,7 +98,7 @@ class Participant:
         return call(self.address, {**args, "action": action, "session": self.key})
 
 
-def serve(participant):
+def serve(participant, *, prefix="agent.", server="vcr-editor-agents", tools=TOOLS):
     for line in sys.stdin.buffer:
         request_id = None
         try:
@@ -109,20 +109,22 @@ def serve(participant):
                 continue
             request_id = message["id"]
             method = message["method"]
+            params = message.get("params", {})
+            if not isinstance(params, dict):
+                raise ValueError("Expected an object for JSON-RPC params")
             if method == "initialize":
-                version = message["params"].get("protocolVersion")
+                version = params.get("protocolVersion")
                 result = {"protocolVersion": version if version in PROTOCOLS else PROTOCOLS[0],
-                          "capabilities": {"tools": {}}, "serverInfo": {"name": "vcr-editor-agents", "version": "1"}}
+                          "capabilities": {"tools": {}}, "serverInfo": {"name": server, "version": "1"}}
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
-                result = {"tools": [{"name": "agent." + k, **v} for k, v in TOOLS.items()]}
+                result = {"tools": [{"name": prefix + k, **v} for k, v in tools.items()]}
             elif method == "tools/call":
-                params = message["params"]
                 try:
-                    if not params["name"].startswith("agent."):
+                    if not isinstance(params.get("name"), str) or not params["name"].startswith(prefix):
                         raise ValueError("Unknown tool")
-                    data = participant.tool(params["name"][6:], params.get("arguments", {}))
+                    data = participant.tool(params["name"][len(prefix):], params.get("arguments", {}))
                     result = {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
                               "structuredContent": data}
                 except (OSError, ValueError) as error:

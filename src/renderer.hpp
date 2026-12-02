@@ -297,6 +297,15 @@ public:
     [[nodiscard]] std::size_t resident_editor_texture_count() const noexcept;
     [[nodiscard]] std::uint64_t editor_model_gpu_bytes() const noexcept;
     [[nodiscard]] std::uint64_t editor_texture_gpu_bytes() const noexcept;
+    struct ModelLodDraw {
+        SceneNodeId node;
+        std::string_view material;
+        std::uint32_t level;
+        std::uint32_t triangles;
+    };
+    using SkinnedLodDraw = ModelLodDraw;
+    [[nodiscard]] std::vector<ModelLodDraw> visible_model_lods(bool skinned_only) const;
+    [[nodiscard]] std::vector<SkinnedLodDraw> visible_skinned_lods() const { return visible_model_lods(true); }
     [[nodiscard]] RenderedNodeDiagnostics inspect_rendered_node(SceneNodeId id) const noexcept;
     [[nodiscard]] std::uint64_t runtime_transform_revision() const noexcept;
     [[nodiscard]] std::uint64_t skinned_draw_revision() const noexcept;

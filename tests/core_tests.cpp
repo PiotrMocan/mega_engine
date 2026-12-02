@@ -151,7 +151,7 @@ int main() {
         const char* args[]{"vcr", "--fog=height", "--fog-density", "0.01",
             "--fog-base-height=-20", "--fog-height-falloff=0.1", "--fog-start=25",
             "--fog-distance=500", "--fog-max-opacity=0.7", "--fog-color-r=2",
-            "--fog-color-g=0.3", "--fog-color-b=0.4", "--aa=msaa4x"};
+            "--fog-color-g=0.3", "--fog-color-b=0.4", "--fog-sun-scattering=1.25", "--aa=msaa4x"};
         const auto parsed = vcr::parse_cli_options(static_cast<int>(std::size(args)), args);
         expect(parsed && parsed.options.fog.enabled &&
                    parsed.options.fog.density == 0.01F &&
@@ -160,13 +160,14 @@ int main() {
                    parsed.options.fog.start_distance == 25.0F &&
                    parsed.options.fog.maximum_distance == 500.0F &&
                    parsed.options.fog.maximum_opacity == 0.7F &&
+                   parsed.options.fog.sun_scattering == 1.25F &&
                    parsed.options.fog.color == std::array{2.0F, 0.3F, 0.4F},
                "height fog accepts explicit HDR, distance and height parameters with MSAA");
         for (const char* invalid : {"--fog=on", "--fog=", "--fog-density=-1",
                                    "--fog-density=nan", "--fog-density=1.01",
                                    "--fog-height-falloff=-1", "--fog-height-falloff=11",
                                    "--fog-base-height=100001", "--fog-distance=0",
-                                   "--fog-start=1000", "--fog-max-opacity=1.1",
+                                   "--fog-start=1000", "--fog-max-opacity=1.1", "--fog-sun-scattering=8.01",
                                    "--fog-color-r=-1", "--fog-color-g=inf", "--fog-color-b=17"}) {
             const char* bad[]{"vcr", invalid};
             expect(!vcr::parse_cli_options(2, bad), "invalid fog options are rejected");
@@ -2225,6 +2226,7 @@ int main() {
             .wave_direction_degrees = 270.0F,
             .depth = 8.0F,
             .transparency = 0.75F,
+            .shore_reflections = 0.85F,
         };
         source_scene.node(scene_ocean)->get().ocean = authored_ocean;
         if (auto cube = source_scene.node(scene_cube)) {
@@ -2282,6 +2284,10 @@ int main() {
             .storm = {.rain_buildup = 0.75F, .enabled = true, .interval_seconds = 11.0F,
                       .flash_strength = 0.4F, .thunder_volume = 0.6F, .thunder_duration = 7.0F},
             .rain = {.enabled = true, .intensity = .43F, .fall_speed = 12, .splashes = .3F, .volume = .8F}};
+        source_scene.lighting.emplace();
+        source_scene.lighting->sun_tint = {1.1F, 0.8F, 0.5F};
+        source_scene.lighting->sky_tint = {0.95F, 1.0F, 0.75F};
+        source_scene.diagnostic_hud = false;
         source_scene.fog = vcr::FogSettings{
             .enabled = true,
             .color = {1.5F, 0.4F, 0.2F},
@@ -2291,6 +2297,7 @@ int main() {
             .start_distance = 18.0F,
             .maximum_distance = 640.0F,
             .maximum_opacity = 0.82F,
+            .sun_scattering = 2.35F,
         };
         const std::filesystem::path scene_file =
             temporary_root / "roundtrip.scene.json";
@@ -2349,10 +2356,13 @@ int main() {
                 loaded_scene.tone_mapper == vcr::ToneMapper::gt7 &&
                 loaded_scene.exposure == source_scene.exposure &&
                 loaded_scene.weather == source_scene.weather &&
+                loaded_scene.lighting && loaded_scene.lighting->sun_tint == source_scene.lighting->sun_tint &&
+                loaded_scene.lighting->sky_tint == source_scene.lighting->sky_tint &&
                 loaded_scene.fog && loaded_scene.fog->enabled &&
                 loaded_scene.fog->color == std::array{1.5F, 0.4F, 0.2F} &&
                 loaded_scene.fog->density == 0.015F &&
-                loaded_scene.fog->maximum_distance == 640.0F,
+                loaded_scene.fog->maximum_distance == 640.0F &&
+                loaded_scene.fog->sun_scattering == 2.35F && !loaded_scene.diagnostic_hud,
             "scene JSON preserves hierarchy, materials, lights and rendering settings");
 
         nlohmann::json valid_material_scene;
@@ -2368,6 +2378,8 @@ int main() {
                  nlohmann::json{{"depth", -1.0}},
                  nlohmann::json{{"depth", 1e100}},
                  nlohmann::json{{"transparency", 1.1}},
+                 nlohmann::json{{"shore_reflections", -0.1}},
+                 nlohmann::json{{"shore_reflections", 1.1}},
                  nlohmann::json{{"transparency", true}},
                  nlohmann::json{{"color", {1.0, -0.1, 0.0}}},
                  nlohmann::json{{"color", {1.0, 0.5}}}}) {
