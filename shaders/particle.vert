@@ -1,27 +1,66 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-#include "vfx_common.glsl"
-layout(location = 0) out vec2 uv;
-layout(location = 1) out float opacity;
+#include "particle_vertex.glsl"
 
-uint hash(uint value) {
-    value ^= value >> 16;
-    value *= 0x7feb352du;
-    value ^= value >> 15;
-    return value * 0x846ca68bu;
+vec2 jitter(uint point, uint salt) {
+    uint key = emitterSeed() * 101u + point * 17u + salt;
+    return vec2(randomUnit(key), randomUnit(key + 1u)) * 2.0 - 1.0;
 }
-float random(uint seed) { return float(hash(seed) >> 8) / 16777216.0; }
-void main() {
-    const vec2 corners[6] = vec2[6](vec2(-1,-1), vec2(1,-1), vec2(1,1), vec2(-1,-1), vec2(1,1), vec2(-1,1));
-    uint seed = uint(gl_InstanceIndex) * 5u + 1u;
-    float phase = fract(fx.parameters.w / fx.parameters.x + random(seed));
-    float age = phase * fx.parameters.x;
-    float angle = random(seed+1) * 6.283185;
-    vec2 drift = vec2(cos(angle), sin(angle)) * sqrt(random(seed+2));
-    vec3 position = vec3(drift.x * 0.65, 0.5 + random(seed+3), drift.y * 0.65) * age * fx.parameters.y;
-    vec4 center = frame.viewProjection * fx.transform * vec4(position, 1.0);
+
+vec3 trunk(uint i, uint segments) {
+    float t = float(i) / float(segments);
+    vec2 offset = (i == 0u || i == segments) ? vec2(0) : jitter(i, 3u) * fx.motion.x;
+    return vec3(offset.x, t * fx.animation.y, offset.y);
+}
+
+vec3 boltPoint(uint i, uint branch, uint segments) {
+    if (branch == 0u) return trunk(i, segments);
+    uint anchor = uint(float(segments) * (0.18 + 0.55 * randomUnit(emitterSeed() + branch)));
+    float t = float(i) / float(segments);
+    vec2 side = jitter(branch, 317u);
+    vec2 offset = i == 0u ? vec2(0) : jitter(i, branch * 41u) * fx.motion.x * 0.45;
+    return trunk(anchor, segments) + t * vec3(side.x, 0.65, side.y) * fx.animation.y * 0.48
+         + vec3(offset.x, 0, offset.y);
+}
+
+void drawRibbon() {
+    uint segments = uint(fx.motion.z);
+    uint branch = uint(gl_InstanceIndex) / segments;
     uv = corners[gl_VertexIndex];
-    center.xy += uv * fx.viewport.zw * fx.parameters.z * mix(0.55, 1.4, phase);
-    gl_Position = center;
-    opacity = smoothstep(0.0, 0.1, phase) * (1.0 - smoothstep(0.35, 1.0, phase));
+    uint i = uint(gl_InstanceIndex) % segments + (uv.y > 0.0 ? 1u : 0u);
+    vec3 p = boltPoint(i, branch, segments);
+    // Both segments sharing a point use the same tangent and width at their joint.
+    vec3 tangent = boltPoint(min(i + 1u, segments), branch, segments) - boltPoint(max(i, 1u) - 1u, branch, segments);
+    mat4 vp = frame.viewProjection;
+    vec4 local = vec4(p, 1);
+    vec4 clip = vp * vec4(dot(fx.worldX, local), dot(fx.worldY, local), dot(fx.worldZ, local), 1);
+    vec4 delta = vp * vec4(dot(fx.worldX.xyz, tangent), dot(fx.worldY.xyz, tangent), dot(fx.worldZ.xyz, tangent), 0);
+    vec2 focal = fx.projection.xy;
+    vec2 direction = (delta.xy * clip.w - clip.xy * delta.w) / focal;
+    vec2 side = vec2(-direction.y, direction.x) * inversesqrt(max(dot(direction, direction), 1e-12));
+    float width = branch == 0u ? 1.0 : mix(0.55, 0.04, float(i) / float(segments));
+    clip.xy += side * focal * uv.x * fx.animation.z * width;
+    gl_Position = clip;
+    life = vec2(fx.animation.w / fx.animation.x, 0);
+}
+
+void main() {
+    if (particleShape() == RIBBON) {
+        drawRibbon();
+        return;
+    }
+    uint seed = (uint(gl_InstanceIndex) + emitterSeed() * 4096u) * 5u + 1u;
+    float variation = randomUnit(seed);
+    float normalizedTime = fx.animation.w / fx.animation.x;
+    float phase = singleShot() ? normalizedTime : fract(normalizedTime + variation);
+    float angle = randomUnit(seed + 1u) * 6.283185;
+    float travel = phase * fx.animation.x * fx.animation.y;
+    float source = fx.projection.z * (particleShape() == FLAME ? 1.0 - phase : 1.0);
+    float spread = sqrt(randomUnit(seed + 2u)) * (source + travel * fx.motion.x);
+    vec3 position = vec3(cos(angle) * spread, (0.5 + randomUnit(seed + 3u)) * travel, sin(angle) * spread);
+    if (fx.motion.y > 0.0) {
+        float turn = 6.283185 * (variation + phase);
+        position.xz += vec2(sin(turn), cos(turn)) * (phase * fx.motion.y);
+    }
+    drawSprite(position, phase, variation);
 }

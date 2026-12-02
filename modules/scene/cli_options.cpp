@@ -1193,7 +1193,7 @@ std::string cli_usage(std::string_view executable_name) {
                   "  --scene-walls on|off    Include large occluders in the stress scene\n"
                   "  --render-fixture MODE   none, cascade-cache, overdraw-1/4/16 (default: none)\n"
                   "                          material-spheres, subsurface-profiles, light-swarm,\n"
-                  "                          aa-wires, or motion-bars\n"
+                  "                          aa-wires, motion-bars, or particle-gallery\n"
                   "  --motion-fixture-fps N fixed motion-bars simulation step: 30, 60, or 144\n"
                   "  --local-light-count N   light-swarm lights, 0..4096 (default: 256)\n"
                   "  --light-swarm-layout L  separated or overlap (default: separated)\n"

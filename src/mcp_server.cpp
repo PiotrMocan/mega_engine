@@ -78,6 +78,7 @@ constexpr std::array<std::string_view, 33> runtime_tool_names{
 };
 
 constexpr auto editor_tool_names = std::to_array<std::string_view>({
+    "editor.weather.preview",
     "weather.get", "weather.set", "weather.simulate",
     "render.set_exposure",
     "render.set_color_grading",
@@ -783,6 +784,9 @@ void append_weather_tools(Json& tools) {
     };
     Json tools = Json::array();
     append_weather_tools(tools);
+    tools.push_back(tool_definition("editor.weather.preview", "Preview scene weather",
+        "Start or stop the authored clouds, rain and storm in Edit mode. Restarting returns to the initial wind position.",
+        object_schema(Json{{"enabled", {{"type","boolean"}}}}, Json::array({"enabled"})), false, false, true));
     tools.push_back(tool_definition(
         "render.set_exposure", "Set scene exposure",
         "Atomically set fixed or histogram exposure, metering, percentile rejection, EV limits and adaptation constants.",
@@ -4956,6 +4960,14 @@ void append_weather_tools(Json& tools) {
     command = {};
     command.token = token;
 
+    if (profile == McpServerProfile::editor && name == "editor.weather.preview") {
+        if (arguments.size() != 1 || !arguments.contains("enabled") || !arguments["enabled"].is_boolean()) {
+            error = "editor.weather.preview requires a boolean enabled"; return false;
+        }
+        command.type = McpCommandType::editor_weather_preview;
+        command.enabled = arguments["enabled"].get<bool>();
+        return true;
+    }
     if (name == "weather.simulate") {
         if (arguments.size() != 1 || !arguments.contains("enabled") || !arguments["enabled"].is_boolean()) {
             error = "weather.simulate requires a boolean enabled"; return false;

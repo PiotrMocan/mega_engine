@@ -592,6 +592,14 @@ bool Renderer::set_runtime_transform(SceneNodeId id, TransformRows transform) no
     return state_->renderer.set_runtime_transform(id, transform);
 }
 
+bool Renderer::emit_particle_burst(const ParticleLayer& layer, const glm::mat4& world) noexcept {
+    return state_->renderer.emit_particle_burst(layer, world);
+}
+
+void Renderer::clear_particle_bursts() noexcept {
+    state_->renderer.clear_particle_bursts();
+}
+
 void Renderer::set_visibility_settings(VisibilitySettings settings) noexcept {
     state_->renderer.set_visibility_settings(settings);
 }

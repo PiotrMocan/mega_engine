@@ -365,6 +365,8 @@ void Application::load_canonical_scene() {
             scene_ = make_aa_wires_fixture(static_cast<float>(options_.camera_z));
         } else if (options_.render_fixture == RenderFixture::motion_bars) {
             scene_ = make_motion_bars_fixture(static_cast<float>(options_.camera_z));
+        } else if (options_.render_fixture == RenderFixture::particle_gallery) {
+            scene_ = make_particle_gallery_fixture(static_cast<float>(options_.camera_z));
         } else {
             scene_ = make_overdraw_fixture(static_cast<float>(options_.camera_z), layers);
         }
@@ -659,6 +661,7 @@ void Application::restart_gameplay_session() {
     loaded_module_asset_root_.clear();
 
     scene_ = initial_gameplay_scene_snapshot_;
+    renderer_.reset_weather(scene_.weather);
     scene_.mark_content_changed();
     SceneRenderView view = scene_.build_render_view(
         scene_instances_, scene_models_, scene_lights_);
@@ -1379,6 +1382,7 @@ void Application::update_camera(const float delta_seconds) {
         &input_actions_)) {
         fatal("Gameplay runtime lost its player scene node.");
     }
+    renderer_.set_lighting_paused(gameplay_.game_ui().blocks_gameplay_simulation());
     if (gameplay_.game_ui().wants_mouse_cursor() && mouse_captured_) {
         set_mouse_capture(false);
     }
@@ -2167,6 +2171,7 @@ void Application::execute_mcp_command(const McpCommand& command) {
             Json{{"released", true}});
         return;
     case McpCommandType::editor_get_state:
+    case McpCommandType::editor_weather_preview:
     case McpCommandType::editor_set_selection:
     case McpCommandType::editor_list_nodes:
     case McpCommandType::editor_get_node:

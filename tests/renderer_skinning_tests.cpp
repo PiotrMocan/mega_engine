@@ -1053,6 +1053,58 @@ void run() {
         }
     }
 
+    {
+        // Freeze the emitter clock so both simulation paths are compared at the same age.
+        renderer.set_lighting_paused(true);
+        renderer.invalidate_editor_scene();
+        vcr::SceneDocument effects;
+        const auto layer = vcr::particle_preset(vcr::ParticlePreset::smoke);
+        const auto smoke = effects.create_node("Smoke", vcr::SceneNodeKind::particle_emitter);
+        auto& node = effects.node(smoke)->get();
+        node.vfx = layer.settings;
+        node.vfx.seed = 65535;
+        node.material.base_color = layer.color;
+        node.transform.translation = {0, -1.4F, -5};
+        std::string error;
+        const auto sync = [&] {
+            effects.mark_content_changed();
+            const auto view = effects.build_render_view(cube_instances, model_instances, light_instances);
+            require(renderer.update_editor_scene(view, temp_assets.path(), error), "sync particle emitter: " + error);
+            render_frames(3);
+        };
+        const auto different_pixels = [](const auto& a, const auto& b, int tolerance) {
+            require(a.width == b.width && a.height == b.height, "particle capture extents match");
+            unsigned pixels = 0;
+            for (std::size_t i = 0; i < a.rgba.size(); i += 4) {
+                for (int channel = 0; channel < 3; ++channel) {
+                    if (std::abs(int(a.rgba[i + channel]) - int(b.rgba[i + channel])) > tolerance) {
+                        ++pixels;
+                        break;
+                    }
+                }
+            }
+            return pixels;
+        };
+        sync();
+        const auto gpu = capture_frame();
+        node.vfx.cpu_simulation = true;
+        sync();
+        require(different_pixels(gpu, capture_frame(), 2) < 10, "CPU and GPU cloud sprites agree at a fixed time");
+        node.visible = false;
+        sync();
+        const auto empty = capture_frame();
+        require(different_pixels(gpu, empty, 8) > 100, "smoke changes visible pixels");
+        const auto bolt = vcr::particle_preset(vcr::ParticlePreset::lightning);
+        require(renderer.emit_particle_burst(bolt, glm::translate(glm::mat4(1.F), glm::vec3(0, -1.4F, -5))),
+                "spawn a bolt in a scene without visible emitters");
+        render_frames(3);
+        require(different_pixels(empty, capture_frame(), 12) > 70, "gameplay bolt produces a visible ribbon");
+        renderer.clear_particle_bursts();
+        render_frames(3);
+        require(different_pixels(empty, capture_frame(), 2) < 10, "clearing bursts restores the original image");
+        renderer.set_lighting_paused(false);
+    }
+
     std::cout << "vcr_renderer_skinning_tests passed all checks\n";
 }
 

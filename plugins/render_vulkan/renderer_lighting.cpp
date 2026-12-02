@@ -582,12 +582,23 @@ void VulkanRenderer::prepare_lighting(FrameContext &frame, const glm::mat4 &view
         thunderstorm_.stop();
     }
     const float glow_radius = 330.0F + thickness * 0.82F;
-    u.cloud_storm = {wet, 1.0F / (glow_radius * glow_radius), 0, 0};
+    u.cloud_storm = {wet, 1.0F / (glow_radius * glow_radius),
+        clouds.gradient_strength > 0.0F ? clouds.gradient_blend : 0.0F, 0};
     u.cloud_flash = glm::vec4(thunderstorm_.center(), thunderstorm_.light());
     u.cloud_wind_shadow = glm::vec4(static_cast<float>(weather_.offset_x()),
         static_cast<float>(weather_.offset_z()), clouds.shadow_strength,
         clouds.enabled && fog_supported_ && mode_ != RunMode::instancing ? 1.0F : 0.0F);
     if (u.cloud_layer.z > 0.0F) {
+        u.cloud_gradient = {};
+        if (clouds.gradient_strength > 0.0F) {
+            const double angle = glm::radians(static_cast<double>(clouds.gradient_heading));
+            const double nx = std::cos(angle), nz = std::sin(angle);
+            const double offset = clouds.gradient_offset + nx * weather_.wrapped_travel_x() +
+                nz * weather_.wrapped_travel_z();
+            u.cloud_gradient = {static_cast<float>(nx / clouds.gradient_width),
+                static_cast<float>(nz / clouds.gradient_width), static_cast<float>(offset / clouds.gradient_width),
+                clouds.gradient_strength};
+        }
         const glm::vec3 eye = -(glm::transpose(glm::mat3(view)) * glm::vec3(view[3]));
         const glm::vec2 wind{u.cloud_wind_shadow.x, u.cloud_wind_shadow.y};
         const float width = glm::mix(6400.0F, 25600.0F, glm::smoothstep(550.0F, 3800.0F, thickness));
@@ -778,6 +789,8 @@ void VulkanRenderer::prepare_lighting(FrameContext &frame, const glm::mat4 &view
              (gi_last_sun_ != u.sun_direction_intensity || gi_last_sun_color_ != u.sun_color));
         const bool clouds_changed = gi_last_cloud_layer_ != u.cloud_layer ||
             (u.cloud_layer.z > 0.0F && (gi_last_cloud_wind_ != u.cloud_wind_shadow ||
+                                       gi_last_cloud_gradient_ != u.cloud_gradient ||
+                                       gi_last_gradient_blend_ != u.cloud_storm.z ||
                                        gi_last_cloud_variation_ != u.cloud_variation));
         voxel_light_due_ =
             voxel_job_finishes_ ||
@@ -822,7 +835,7 @@ void VulkanRenderer::record_cloud_cache(VkCommandBuffer command, FrameContext& f
     if (u.cloud_layer.z <= 0 || u.cloud_cache.z <= 0) return;
     const std::array shape{
         glm::vec4(cloud_tile_origin_, u.cloud_cache.z, u.cloud_layer.z),
-        glm::vec4(glm::vec2(u.cloud_variation), 0.0F, 0.0F)};
+        glm::vec4(glm::vec2(u.cloud_variation), u.cloud_storm.z, 0.0F), u.cloud_gradient};
     const bool density_dirty = shape != baked_cloud_shape_;
     // The normalized density grid is independent of base height, sun, density
     // multiplier and lightning. Ground transmittance additionally depends on
@@ -1011,6 +1024,8 @@ void VulkanRenderer::record_voxel_light(VkCommandBuffer command, FrameContext &f
     gi_last_cloud_layer_ = lighting_uniforms_.cloud_layer;
     gi_last_cloud_wind_ = lighting_uniforms_.cloud_wind_shadow;
     gi_last_cloud_variation_ = lighting_uniforms_.cloud_variation;
+    gi_last_cloud_gradient_ = lighting_uniforms_.cloud_gradient;
+    gi_last_gradient_blend_ = lighting_uniforms_.cloud_storm.z;
     gi_last_sun_ = lighting_uniforms_.sun_direction_intensity;
     gi_last_sun_color_ = lighting_uniforms_.sun_color;
     voxel_ready_ = true;

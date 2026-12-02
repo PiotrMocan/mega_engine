@@ -24,7 +24,7 @@ inline constexpr const char* vcr_game_module_entry_symbol =
 
 [[nodiscard]] constexpr std::uint32_t vcr_current_module_abi_stamp() noexcept {
     // Public scene, animation clip and gameplay runtime layouts are part of the C++ module ABI.
-    std::uint32_t stamp = 6U << 24U;
+    std::uint32_t stamp = 9U << 24U;
 #if defined(_DEBUG)
     stamp |= 1U << 0U;
 #endif

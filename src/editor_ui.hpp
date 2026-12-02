@@ -34,6 +34,7 @@
 namespace vcr {
 
 class Renderer;
+class EditorAgents;
 class AssetImportWorker;
 struct AssetImportUiState;
 struct ExternalAssetDropState;
@@ -165,6 +166,10 @@ public:
         return play_state_;
     }
     void start_play(SceneDocument& scene);
+    [[nodiscard]] bool weather_playback_enabled() const noexcept {
+        return play_state_ != EditorPlayState::edit || weather_preview_;
+    }
+    void set_weather_preview(bool enabled, const SceneDocument& scene, Renderer& renderer);
     void stop_play(SceneDocument& scene);
     [[nodiscard]] SceneNodeId selected_node() const noexcept {
         return selected_node_;
@@ -226,6 +231,21 @@ public:
     [[nodiscard]] bool scene_is_dirty(
         const SceneDocument& scene) const noexcept;
     void checkpoint_scene(const SceneDocument& scene);
+    void start_agent_host();
+    void tick_agents(SceneDocument& scene);
+    [[nodiscard]] bool agent_host_active() const noexcept { return agents_ != nullptr; }
+    [[nodiscard]] bool agent_edit_in_progress() const noexcept;
+    [[nodiscard]] bool agent_scope_busy(const SceneDocument& scene, SceneNodeId root, bool subtree) const;
+    [[nodiscard]] bool agent_selection_valid(const SceneDocument& document) const noexcept;
+    void checkpoint_agent_transaction(const SceneDocument& scene);
+    void agent_scene_committed() noexcept {
+        name_buffer_node_ = {};
+        hierarchy_revision_ = 0;
+        // A selective undo may restore a revision number already used on a
+        // different history branch. Keep the document dirty until the next save.
+        saved_content_revision_ = 0;
+    }
+    [[nodiscard]] bool agent_reserved(const SceneDocument& scene, SceneNodeId id, bool subtree = false) const noexcept;
 #ifdef VCR_EDITOR_WHITEBOX
     [[nodiscard]] SceneNodeId place_white_box(SceneDocument& scene, const WhiteBoxTool& brush, glm::vec3 base);
 #endif
@@ -391,7 +411,7 @@ private:
     void build_ui_localization_panel(
         SceneDocument& scene,
         Renderer& renderer);
-    void build_weather_panel(SceneDocument& scene, Renderer& renderer);
+    void build_weather_panel(SceneDocument& scene, Renderer& renderer, const FlyCamera& camera);
     void build_sequencer_panel(
         SceneDocument& scene,
         Renderer& renderer,
@@ -449,6 +469,10 @@ private:
     bool animation_gameplay_panel_open_ = true;
     bool ui_localization_panel_open_ = true;
     bool weather_panel_open_ = false;
+    bool agents_panel_open_ = false;
+    std::unique_ptr<EditorAgents> agents_;
+    [[nodiscard]] bool selection_reserved(const SceneDocument& scene, bool subtree = false) const;
+    bool weather_preview_ = false;
 #ifdef VCR_EDITOR_WHITEBOX
     WhiteBoxTool white_box_{};
 #endif

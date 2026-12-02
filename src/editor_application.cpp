@@ -681,7 +681,13 @@ EditorApplication::~EditorApplication() {
 }
 
 int EditorApplication::run(const int argc, char** argv) {
-    const auto parsed = parse_cli_options(argc, argv);
+    std::vector<char*> arguments;
+    bool share_editor = false;
+    for (int i = 0; i < argc; ++i) {
+        if (i > 0 && std::string_view(argv[i]) == "--agent-host") share_editor = true;
+        else arguments.push_back(argv[i]);
+    }
+    const auto parsed = parse_cli_options(static_cast<int>(arguments.size()), arguments.data());
     if (!parsed) {
         std::cerr << "error: " << parsed.error << "\n\n"
                   << cli_usage(
@@ -689,6 +695,7 @@ int EditorApplication::run(const int argc, char** argv) {
         return 1;
     }
     if (parsed.options.show_help) {
+        std::cout << "  --agent-host            Share this editor with local MCP agent sessions\n";
         std::cout << cli_usage(
             argc > 0 ? argv[0] : "vulkan_editor");
         return 0;
@@ -708,6 +715,7 @@ int EditorApplication::run(const int argc, char** argv) {
         }
     }
     initialize(options_);
+    if (share_editor) ui_.start_agent_host();
     if (options_.mcp_stdio) {
         mcp_server_.start();
     }
@@ -766,7 +774,7 @@ void EditorApplication::initialize(const CliOptions& options) {
     }
     static_cast<void>(renderer_.set_tone_mapper(
         resolve_scene_tone_mapper(options, scene_.tone_mapper)));
-    renderer_.reset_weather(scene_.weather);
+    renderer_.reset_weather(ui_.weather_playback_enabled() ? scene_.weather : WeatherSettings{});
     if (!renderer_.set_fog_settings(resolve_scene_fog(options, scene_.fog))) {
         fatal("Invalid fog settings or unsupported sampled depth/HDR blending");
     }
@@ -890,6 +898,7 @@ void EditorApplication::main_loop(FramePlugins& plugins) {
         while (SDL_PollEvent(&event)) {
             process_event(event);
         }
+        ui_.tick_agents(scene_);
         if (options_.mcp_stdio) {
             process_mcp_commands();
             complete_mcp_screenshot();
@@ -950,7 +959,7 @@ void EditorApplication::main_loop(FramePlugins& plugins) {
             if (!renderer_.set_subsurface_mode(
                     resolve_scene_subsurface(options_, scene_.subsurface)))
                 fatal("Scene subsurface mode is invalid.");
-            renderer_.reset_weather(scene_.weather);
+            renderer_.reset_weather(ui_.weather_playback_enabled() ? scene_.weather : WeatherSettings{});
             if (!renderer_.set_fog_settings(resolve_scene_fog(options_, scene_.fog)))
                 fatal("Scene fog is unavailable on this GPU or invalid.");
             submitted_scene_revision_ = 0U;
@@ -1057,8 +1066,10 @@ void EditorApplication::main_loop(FramePlugins& plugins) {
         FrameTimings timings{};
         const std::uint64_t viewport_generation_before =
             renderer_.editor_viewport_generation();
-        renderer_.set_weather(scene_.weather);
-        renderer_.update_rain_shelters(scene_, camera_.position());
+        if (ui_.weather_playback_enabled()) {
+            renderer_.set_weather(scene_.weather);
+            renderer_.update_rain_shelters(scene_, camera_.position());
+        }
         const bool rendered = renderer_.draw_frame(
             timings, camera_.view_matrix(), draw_data);
         plugins.after_render({.editor_preview = ui_.play_state() == EditorPlayState::edit, .submitted = rendered});
@@ -1222,11 +1233,6 @@ void EditorApplication::synchronize_gameplay_state() {
     if (requested_state == observed_play_state_) {
         return;
     }
-    if (requested_state == EditorPlayState::edit || observed_play_state_ == EditorPlayState::edit) {
-        renderer_.thunderstorm().reset();
-        audio_engine_.stop_thunder();
-    }
-
     if (observed_play_state_ == EditorPlayState::edit &&
         requested_state != EditorPlayState::edit) {
         sublevels_.configure(ui_.asset_root(), scene_.sublevels);
@@ -1327,6 +1333,10 @@ void EditorApplication::synchronize_gameplay_state() {
         renderer_.invalidate_editor_scene();
     }
 
+    if (requested_state == EditorPlayState::edit || observed_play_state_ == EditorPlayState::edit) {
+        renderer_.reset_weather(ui_.weather_playback_enabled() ? scene_.weather : WeatherSettings{});
+        audio_engine_.stop_thunder();
+    }
     observed_play_state_ = requested_state;
 }
 
@@ -1631,6 +1641,31 @@ void EditorApplication::execute_mcp_command(
         return !command.parent_supplied || !command.parent_id ||
             scene_.valid(command.parent_id);
     };
+    if (ui_.agent_host_active()) {
+        switch (command.type) {
+        case McpCommandType::editor_get_state:
+        case McpCommandType::editor_list_nodes:
+        case McpCommandType::editor_find_by_uuid:
+        case McpCommandType::editor_get_node:
+        case McpCommandType::editor_set_selection:
+        case McpCommandType::editor_focus_selection:
+        case McpCommandType::capture_screenshot:
+        case McpCommandType::editor_save_scene:
+        case McpCommandType::engine_request_quit:
+        case McpCommandType::engine_commit_quit: break;
+        case McpCommandType::editor_update_node: {
+            constexpr auto inherited = McpCommand::edit_visible | McpCommand::edit_translation |
+                McpCommand::edit_rotation | McpCommand::edit_scale;
+            if (!ui_.agent_reserved(scene_, command.node_id, (command.edit_mask & inherited) != 0) &&
+                !ui_.agent_edit_in_progress()) break;
+            fail("Node is reserved or a human edit is in progress.");
+            return;
+        }
+        default:
+            fail("Editor sharing is active. Use a participant session to edit the document.");
+            return;
+        }
+    }
     constexpr std::uint32_t material_edit_mask =
         McpCommand::edit_base_color |
         McpCommand::edit_metallic |
@@ -3846,7 +3881,17 @@ void EditorApplication::execute_mcp_command(
         });
         return;
     }
+    case McpCommandType::editor_weather_preview:
+        if (ui_.play_state() != EditorPlayState::edit) {
+            fail("Weather preview requires Edit mode");
+            return;
+        }
+        ui_.set_weather_preview(command.enabled, scene_, renderer_);
+        succeed("Weather preview updated", weather_state(scene_, renderer_));
+        return;
     case McpCommandType::weather_simulate:
+        if (command.enabled && ui_.play_state() == EditorPlayState::edit)
+            ui_.set_weather_preview(true, scene_, renderer_);
         renderer_.thunderstorm().set_override(command.enabled);
         if (!command.enabled) audio_engine_.stop_thunder();
         succeed("Weather simulation updated", weather_state(scene_, renderer_));
@@ -3862,7 +3907,7 @@ void EditorApplication::execute_mcp_command(
                     ui_.checkpoint_scene(scene_);
                     scene_.mark_content_changed();
                 }
-            }, error)) {
+            }, error, ui_.weather_playback_enabled())) {
             fail(std::move(error));
             return;
         }

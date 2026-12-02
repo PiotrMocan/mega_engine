@@ -19,7 +19,12 @@ inline constexpr std::array cloud_fields{
     CloudField{"wind_speed", &CloudSettings::wind_speed, 0, 200},
     CloudField{"shadow_strength", &CloudSettings::shadow_strength, 0, 1},
     CloudField{"variation_chance", &CloudSettings::variation_chance, 0, 1},
-    CloudField{"variation_amount", &CloudSettings::variation_amount, 0, 1}
+    CloudField{"variation_amount", &CloudSettings::variation_amount, 0, 1},
+    CloudField{"gradient_strength", &CloudSettings::gradient_strength, 0, 1},
+    CloudField{"gradient_heading", &CloudSettings::gradient_heading, 0, 360},
+    CloudField{"gradient_offset", &CloudSettings::gradient_offset, -1000000, 1000000},
+    CloudField{"gradient_width", &CloudSettings::gradient_width, 1, 100000},
+    CloudField{"gradient_blend", &CloudSettings::gradient_blend, 0, 1}
 };
 
 struct StormField {

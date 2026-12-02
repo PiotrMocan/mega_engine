@@ -94,6 +94,25 @@ struct Vertex {
 }
 
 #if VCR_EDITOR_ENABLED
+struct ParticlePush {
+    glm::vec4 world_x, world_y, world_z, projection;
+    glm::vec4 color, end_tint, animation, motion;
+};
+static_assert(sizeof(ParticlePush) == 128);
+
+glm::vec4 particle_seed(const unsigned index, const VfxSettings& s) noexcept {
+    const auto random = [](std::uint32_t seed) {
+        seed ^= seed >> 16;
+        seed *= 0x7feb352dU;
+        seed ^= seed >> 15;
+        return static_cast<float>((seed * 0x846ca68bU) >> 8) / 16777216.F;
+    };
+    const auto seed = (index + static_cast<unsigned>(s.seed) * 4096U) * 5U + 1U;
+    const float angle = random(seed + 1) * 6.283185F;
+    const float spread = std::sqrt(random(seed + 2));
+    return {std::cos(angle) * spread, 0.5F + random(seed + 3), std::sin(angle) * spread, random(seed)};
+}
+
 inline constexpr std::size_t maximum_editor_scene_instances =
     static_cast<std::size_t>(max_scene_nodes) + 1U;
 #endif
@@ -905,6 +924,7 @@ void VulkanRenderer::shutdown() noexcept {
     editor_sky_visible_ = false;
     scene_effects_.clear();
     particle_time_seconds_ = 0;
+    particle_bursts_.clear();
     for (auto& buffer : cpu_particle_buffers_) buffer.destroy();
     particle_seeds_.clear();
     cpu_particles_.clear();
@@ -3147,30 +3167,21 @@ bool VulkanRenderer::update_editor_scene(
         error = "VFX requires sampled scene depth and at most 256 visible emitters and projectors.";
         return false;
     }
-    unsigned cpu_count = 0, largest_cpu_emitter = 0;
+    unsigned cpu_count = 0;
     for (const auto& effect : view.effects) {
-        if (effect.kind != SceneNodeKind::particle_emitter || !effect.settings.cpu_simulation) continue;
-        const auto count = static_cast<unsigned>(effect.settings.particles);
-        if (count > 4096 || count > max_cpu_particles - cpu_count) { error = "CPU particle capacity exceeded."; return false; }
-        cpu_count += count;
-        largest_cpu_emitter = std::max(largest_cpu_emitter, count);
-    }
-    if (cpu_count) {
-        for (auto& buffer : cpu_particle_buffers_) {
-            if (!buffer) buffer.create(*context_, max_cpu_particles * sizeof(glm::vec4), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                VMA_MEMORY_USAGE_AUTO_PREFER_HOST, VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                VMA_ALLOCATION_CREATE_MAPPED_BIT, "CPU particle instances");
+        if (effect.kind != SceneNodeKind::particle_emitter) continue;
+        if (!valid_particle_emitter(effect.settings)) {
+            error = "Invalid particle emitter settings.";
+            return false;
         }
-        auto random = [](std::uint32_t seed) {
-            seed ^= seed >> 16; seed *= 0x7feb352dU; seed ^= seed >> 15; seed *= 0x846ca68bU;
-            return static_cast<float>(seed >> 8) / 16777216.F;
-        };
-        for (auto i = static_cast<unsigned>(particle_seeds_.size()); i < largest_cpu_emitter; ++i) {
-            const auto seed = i * 5 + 1;
-            const float angle = random(seed+1) * 6.283185F, spread = 0.65F * std::sqrt(random(seed+2));
-            particle_seeds_.emplace_back(std::cos(angle)*spread, 0.5F+random(seed+3), std::sin(angle)*spread, random(seed));
+        if (effect.settings.cpu_simulation) {
+            const auto count = static_cast<unsigned>(effect.settings.particles);
+            if (count > max_cpu_particles - cpu_count) {
+                error = "CPU particle capacity exceeded.";
+                return false;
+            }
+            cpu_count += count;
         }
-        cpu_particles_.resize(cpu_count);
     }
     const std::size_t ground_count =
         view.has_ground ? 1U : 0U;
@@ -3413,9 +3424,23 @@ bool VulkanRenderer::update_editor_scene(
     editor_terrain_visible_ = view.terrain_visible;
     editor_sky_visible_ = view.sky_visible;
     editor_sun_visible_ = view.sun_visible;
+    if (cpu_count) {
+        for (auto& buffer : cpu_particle_buffers_) {
+            if (!buffer) buffer.create(*context_, max_cpu_particles * sizeof(glm::vec4), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                VMA_MEMORY_USAGE_AUTO_PREFER_HOST, VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                VMA_ALLOCATION_CREATE_MAPPED_BIT, "CPU particle instances");
+        }
+    }
+    cpu_particles_.resize(cpu_count);
+    particle_seeds_.clear();
+    particle_seeds_.reserve(cpu_count);
     scene_effects_.clear();
     for (const auto& effect : view.effects) {
         if (effect.kind == SceneNodeKind::projected_decal && std::abs(glm::determinant(effect.transform)) < 1e-9F) continue;
+        if (effect.kind == SceneNodeKind::particle_emitter && effect.settings.cpu_simulation) {
+            for (int i = 0; i < effect.settings.particles; ++i)
+                particle_seeds_.push_back(particle_seed(static_cast<unsigned>(i), effect.settings));
+        }
         scene_effects_.push_back({effect, effect.kind == SceneNodeKind::projected_decal
             ? glm::inverse(effect.transform) : glm::mat4(1.0F)});
     }
@@ -6375,60 +6400,89 @@ void VulkanRenderer::draw_scene_effects(VkCommandBuffer command, VkDescriptorSet
     static_assert(sizeof(Push) == 112);
     vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, effect_layout_.get(), 0, 1, &descriptors, 0, nullptr);
     const glm::vec2 size{extent.width, extent.height};
-    const float focal_scale = 1.F / std::tan(glm::radians(vertical_fov_degrees_) * 0.5F);
-    // Project decals onto opaque surfaces first, then composite the particle sprites.
-    std::uint32_t cpu_first = 0;
-    for (auto kind : {SceneNodeKind::projected_decal, SceneNodeKind::particle_emitter}) {
-        const bool emitter = kind == SceneNodeKind::particle_emitter;
-        vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS,
-            emitter ? particle_pipeline_.get() : decal_pipeline_.get());
-        for (const auto& entry : scene_effects_) {
-            const auto& fx = entry.effect;
-            if (fx.kind != kind) continue;
-            const auto& settings = fx.settings;
-            Push push{emitter ? fx.transform : entry.projector_from_world, fx.color,
-                {settings.lifetime, settings.speed, settings.radius, static_cast<float>(settings.pattern)},
-                {1.F / size.x, 1.F / size.y, focal_scale * size.y / size.x, focal_scale}};
-            VkRect2D scissor{{0, 0}, extent};
-            if (emitter) {
-                push.parameters.w = static_cast<float>(std::fmod(particle_time_seconds_, settings.lifetime));
-            } else {
-                const auto clip = frames_[frame_index_].rendered_view_projection * fx.transform;
-                glm::vec2 lo{1}, hi{-1};
-                for (unsigned i = 0; i < 8; ++i) {
-                    const auto p = clip * glm::vec4((i & 1) ? 0.5F : -0.5F, (i & 2) ? 0.5F : -0.5F,
-                        (i & 4) ? 0.5F : -0.5F, 1);
-                    if (p.w <= 0.001F) { lo = {-1,-1}; hi = {1,1}; break; }
-                    lo = glm::min(lo, glm::vec2(p) / p.w);
-                    hi = glm::max(hi, glm::vec2(p) / p.w);
-                }
-                // One-pixel guard includes jittered raster coverage at the box edges.
-                const glm::ivec2 first = glm::clamp(glm::floor((lo * 0.5F + 0.5F) * size) - 1.F, glm::vec2(0), size);
-                const glm::ivec2 end = glm::clamp(glm::ceil((hi * 0.5F + 0.5F) * size) + 1.F, glm::vec2(0), size);
-                if (end.x <= first.x || end.y <= first.y) continue;
-                scissor = {{first.x, first.y}, {static_cast<unsigned>(end.x-first.x), static_cast<unsigned>(end.y-first.y)}};
-            }
-            vkCmdSetScissor(command, 0, 1, &scissor);
-            vkCmdPushConstants(command, effect_layout_.get(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                0, sizeof(push), &push);
-            const auto count = emitter ? static_cast<unsigned>(settings.particles) : 1U;
-            if (emitter && settings.cpu_simulation) {
-                for (unsigned i = 0; i < count; ++i) {
-                    const auto seed = particle_seeds_[i];
-                    const float phase = glm::fract(push.parameters.w / settings.lifetime + seed.w);
-                    cpu_particles_[cpu_first+i] = glm::vec4(glm::vec3(seed) * (phase * settings.lifetime * settings.speed), phase);
-                }
-                auto& buffer = cpu_particle_buffers_[frame_index_];
-                const VkDeviceSize offset = VkDeviceSize(cpu_first) * sizeof(glm::vec4);
-                buffer.write(std::as_bytes(std::span(cpu_particles_).subspan(cpu_first, count)), offset);
-                const VkBuffer handle = buffer.handle();
-                vkCmdBindVertexBuffers(command, 0, 1, &handle, &offset);
-                vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, cpu_particle_pipeline_.get());
-                cpu_first += count;
-            } else if (emitter) vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, particle_pipeline_.get());
-            vkCmdDraw(command, emitter ? 6 : 3, count, 0, 0);
+    // Decals use the first 112 bytes of the shared pipeline layout.
+    vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, decal_pipeline_.get());
+    for (const auto& entry : scene_effects_) {
+        const auto& fx = entry.effect;
+        if (fx.kind != SceneNodeKind::projected_decal) continue;
+        const Push push{entry.projector_from_world, fx.color,
+            {0, 0, 0, static_cast<float>(fx.settings.pattern)}, {1.F / size.x, 1.F / size.y, 0, 0}};
+        const auto clip = frames_[frame_index_].rendered_view_projection * fx.transform;
+        glm::vec2 lo{1}, hi{-1};
+        for (unsigned i = 0; i < 8; ++i) {
+            const auto p = clip * glm::vec4((i & 1) ? 0.5F : -0.5F, (i & 2) ? 0.5F : -0.5F,
+                (i & 4) ? 0.5F : -0.5F, 1);
+            if (p.w <= 0.001F) { lo = {-1,-1}; hi = {1,1}; break; }
+            lo = glm::min(lo, glm::vec2(p) / p.w);
+            hi = glm::max(hi, glm::vec2(p) / p.w);
         }
+        // One-pixel guard includes jittered raster coverage at the box edges.
+        const glm::ivec2 first = glm::clamp(glm::floor((lo * 0.5F + 0.5F) * size) - 1.F, glm::vec2(0), size);
+        const glm::ivec2 end = glm::clamp(glm::ceil((hi * 0.5F + 0.5F) * size) + 1.F, glm::vec2(0), size);
+        if (end.x <= first.x || end.y <= first.y) continue;
+        const VkRect2D scissor = {{first.x, first.y}, {static_cast<unsigned>(end.x-first.x), static_cast<unsigned>(end.y-first.y)}};
+        vkCmdSetScissor(command, 0, 1, &scissor);
+        vkCmdPushConstants(command, effect_layout_.get(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+            0, sizeof(push), &push);
+        vkCmdDraw(command, 3, 1, 0, 0);
     }
+    const VkRect2D full_scissor{{0, 0}, extent};
+    vkCmdSetScissor(command, 0, 1, &full_scissor);
+    unsigned cpu_first = 0;
+    const float focal = 1.F / std::tan(glm::radians(vertical_fov_degrees_) * 0.5F);
+    const auto draw_particles = [&](const VfxSettings& s, const glm::mat4& transform, glm::vec4 color,
+                                    double elapsed, bool burst) {
+        const bool ribbon = s.shape == ParticleShape::ribbon;
+        const float time = static_cast<float>(burst ? elapsed : std::fmod(elapsed, s.lifetime));
+        unsigned seed = static_cast<unsigned>(s.seed);
+        unsigned count = static_cast<unsigned>(s.particles);
+        if (ribbon) {
+            const auto cycle = std::floor(elapsed / s.lifetime);
+            seed = (seed + static_cast<unsigned>(std::fmod(cycle, 65536.0))) & 65535U;
+            count *= 1U + static_cast<unsigned>(s.branches);
+        }
+        const auto flags = (seed << 4U) | (burst ? 8U : 0U) | (s.additive ? 4U : 0U) | static_cast<unsigned>(s.shape);
+        const auto rows = glm::transpose(transform);
+        const ParticlePush push{rows[0], rows[1], rows[2], {focal * size.y / size.x, focal, s.source_radius, 0},
+            glm::vec4(glm::vec3(color) * s.brightness, color.a), s.end_tint,
+            {s.lifetime, ribbon ? s.beam_length : s.speed, s.radius, time},
+            {s.spread, s.turbulence, ribbon ? static_cast<float>(s.particles) : s.end_size, static_cast<float>(flags)}};
+        vkCmdPushConstants(command, effect_layout_.get(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+            0, sizeof(push), &push);
+        if (s.cpu_simulation) {
+            assert(cpu_first + count <= cpu_particles_.size());
+            for (unsigned i = cpu_first; i < cpu_first + count; ++i) {
+                const auto velocity = particle_seeds_[i];
+                const float phase = glm::fract(time / s.lifetime + velocity.w);
+                const float travel = phase * s.lifetime * s.speed;
+                const float source = s.source_radius * (s.shape == ParticleShape::flame ? 1.F - phase : 1.F);
+                const float spread = source + travel * s.spread;
+                glm::vec3 position{velocity.x * spread, velocity.y * travel, velocity.z * spread};
+                if (s.turbulence > 0) {
+                    const float turn = 6.283185F * (velocity.w + phase);
+                    position.x += std::sin(turn) * (phase * s.turbulence);
+                    position.z += std::cos(turn) * (phase * s.turbulence);
+                }
+                cpu_particles_[i] = glm::vec4(position, phase);
+            }
+            auto& buffer = cpu_particle_buffers_[frame_index_];
+            const VkDeviceSize offset = VkDeviceSize(cpu_first) * sizeof(glm::vec4);
+            buffer.write(std::as_bytes(std::span(cpu_particles_).subspan(cpu_first, count)), offset);
+            const VkBuffer handle = buffer.handle();
+            vkCmdBindVertexBuffers(command, 0, 1, &handle, &offset);
+            cpu_first += count;
+        }
+        vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS,
+            s.cpu_simulation ? cpu_particle_pipeline_.get() : particle_pipeline_.get());
+        vkCmdDraw(command, 6, count, 0, 0);
+    };
+    for (const auto& entry : scene_effects_) {
+        const auto& fx = entry.effect;
+        if (fx.kind == SceneNodeKind::particle_emitter)
+            draw_particles(fx.settings, fx.transform, fx.color, particle_time_seconds_, false);
+    }
+    for (const auto& burst : particle_bursts_.active())
+        draw_particles(burst.layer.settings, burst.transform, burst.layer.color, burst.age, true);
 }
 #endif
 
@@ -7289,7 +7343,7 @@ void VulkanRenderer::create_pipeline() {
         &post_process_pipeline_layout_));
 #if VCR_EDITOR_ENABLED
     if (fog_supported_) {
-        const VkPushConstantRange effect_range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 112};
+        const VkPushConstantRange effect_range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ParticlePush)};
         VkPipelineLayoutCreateInfo effect_info = post_process_layout_info;
         effect_info.pPushConstantRanges = &effect_range;
         VK_CHECK(vkCreatePipelineLayout(context_->device(), &effect_info, nullptr,
@@ -9206,8 +9260,10 @@ void VulkanRenderer::create_pipeline() {
                 create_fullscreen_pipeline("wboit_composite.frag.spv", aa_color_format, post_process_pipeline_layout_,
                     fog_blend_attachment, VK_FORMAT_UNDEFINED, "Composite weighted transparency"), vkDestroyPipeline);
         }
+        auto particle_blend = fog_blend_attachment;
+        particle_blend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
         particle_pipeline_ = DeviceObject<VkPipeline>(context_->device(),
-            create_fullscreen_pipeline("particle.frag.spv", aa_color_format, effect_layout_.get(), fog_blend_attachment,
+            create_fullscreen_pipeline("particle.frag.spv", aa_color_format, effect_layout_.get(), particle_blend,
                 VK_FORMAT_UNDEFINED, "Particle billboards", cached_shader("particle.vert.spv")), vkDestroyPipeline);
         const VkVertexInputBindingDescription binding{0, sizeof(glm::vec4), VK_VERTEX_INPUT_RATE_INSTANCE};
         const VkVertexInputAttributeDescription attribute{0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0};
@@ -9215,7 +9271,7 @@ void VulkanRenderer::create_pipeline() {
             .vertexBindingDescriptionCount = 1, .pVertexBindingDescriptions = &binding,
             .vertexAttributeDescriptionCount = 1, .pVertexAttributeDescriptions = &attribute};
         cpu_particle_pipeline_ = DeviceObject<VkPipeline>(context_->device(),
-            create_fullscreen_pipeline("particle.frag.spv", aa_color_format, effect_layout_.get(), fog_blend_attachment,
+            create_fullscreen_pipeline("particle.frag.spv", aa_color_format, effect_layout_.get(), particle_blend,
                 VK_FORMAT_UNDEFINED, "CPU particle billboards", cached_shader("cpu_particle.vert.spv"), &input), vkDestroyPipeline);
         decal_pipeline_ = DeviceObject<VkPipeline>(context_->device(),
             create_fullscreen_pipeline("projected_decal.frag.spv", aa_color_format, effect_layout_.get(), fog_blend_attachment,
@@ -9832,7 +9888,12 @@ bool VulkanRenderer::draw_frame(
         gpu_grass_elapsed_seconds_ += std::clamp(static_cast<double>(fsr_frame_time_ms_) * 0.001, 0.0, 0.25);
     // Double accumulation avoids frame-rate-dependent loss of small deltas.
 #if VCR_EDITOR_ENABLED
-    if (!scene_effects_.empty() && !lighting_paused_) particle_time_seconds_ += std::clamp(fsr_frame_time_ms_, 0.F, 250.F) * 0.001;
+    if (has_scene_effects()) {
+        const double dt = !lighting_paused_ && std::isfinite(fsr_frame_time_ms_)
+            ? std::clamp(fsr_frame_time_ms_, 0.F, 250.F) * 0.001 : 0.0;
+        particle_time_seconds_ += dt;
+        particle_bursts_.advance(dt);
+    }
     ocean_time_seconds_ += static_cast<double>(fsr_frame_time_ms_) * 0.001 *
         static_cast<double>(editor_ocean_.wave_speed);
 #endif
@@ -11205,7 +11266,7 @@ void VulkanRenderer::record_commands(
     bool scene_effects_active = false;
     bool underwater = false;
 #if VCR_EDITOR_ENABLED
-    scene_effects_active = authored_scene_enabled_ && !scene_effects_.empty() && mode_ == RunMode::scene;
+    scene_effects_active = authored_scene_enabled_ && has_scene_effects() && mode_ == RunMode::scene;
     underwater = authored_scene_enabled_ && editor_ocean_visible_ &&
         frame.rendered_camera_position.y < editor_ocean_height_;
 #endif

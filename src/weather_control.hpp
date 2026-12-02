@@ -9,7 +9,7 @@ namespace vcr {
 // normal undo checkpoint immediately before committing an authored change.
 template<class BeforeEdit>
 bool apply_weather_command(const nlohmann::json& request, SceneDocument& scene,
-                           Renderer& renderer, BeforeEdit before_edit, std::string& error) {
+                           Renderer& renderer, BeforeEdit before_edit, std::string& error, bool playback = true) {
     auto patch = request;
     auto next = scene.weather;
     auto clock = renderer.lighting_settings();
@@ -56,7 +56,7 @@ bool apply_weather_command(const nlohmann::json& request, SceneDocument& scene,
     before_edit();
     if (change_clock) scene.lighting = clock;
     scene.weather = next;
-    renderer.set_weather(next);
+    if (playback) renderer.set_weather(next);
     if (follow_scene) renderer.thunderstorm().set_override(std::nullopt);
     return true;
 }
@@ -65,6 +65,7 @@ inline nlohmann::json weather_state(const SceneDocument& scene, const Renderer& 
     auto result = weather_json(scene.weather);
     result["current_clouds"] = weather_json({renderer.current_clouds()})["clouds"];
     result["active"] = renderer.clouds_active();
+    result["wind_offset"] = {renderer.weather().offset_x(), renderer.weather().offset_z()};
     result["current_storm"] = storm_json(renderer.current_storm());
     result["current_rain"] = rain_json(renderer.weather().rain());
     result["rain_active"] = renderer.rain_active();

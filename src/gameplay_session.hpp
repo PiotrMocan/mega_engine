@@ -56,6 +56,8 @@ struct GameplayRendererBridge {
         void* context,
         const CameraFocusState& state) noexcept = nullptr;
     void (*notify_camera_cut)(void* context) noexcept = nullptr;
+    bool (*emit_particle_burst)(void* context, const ParticleLayer&, const glm::mat4& world) noexcept = nullptr;
+    void (*clear_particle_bursts)(void* context) noexcept = nullptr;
 };
 
 struct GameplayFrameInput {
@@ -91,6 +93,11 @@ struct GameplayUpdateContext {
     float camera_override_pitch_radians = -0.20943951023F;
     bool has_camera_override = false;
     bool suppress_default_camera_look = false;
+
+    [[nodiscard]] bool emit_particle_burst(const ParticleLayer& layer, const glm::mat4& world) const noexcept {
+        return renderer_bridge && renderer_bridge->emit_particle_burst &&
+            renderer_bridge->emit_particle_burst(renderer_bridge->context, layer, world);
+    }
 
     void set_camera_pose(
         const glm::vec3& position,

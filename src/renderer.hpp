@@ -253,6 +253,8 @@ public:
         const std::filesystem::path& asset_root,
         std::string& error);
     [[nodiscard]] bool set_runtime_transform(SceneNodeId id, TransformRows transform) noexcept;
+    [[nodiscard]] bool emit_particle_burst(const ParticleLayer& layer, const glm::mat4& world) noexcept;
+    void clear_particle_bursts() noexcept;
     void set_visibility_settings(VisibilitySettings settings) noexcept;
     [[nodiscard]] const VisibilitySettings &visibility_settings() const noexcept;
     [[nodiscard]] bool gpu_visibility_active() const noexcept;

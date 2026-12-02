@@ -12,4 +12,5 @@ namespace vcr {
     LightSwarmLayout layout);
 [[nodiscard]] SceneDocument make_aa_wires_fixture(float camera_z);
 [[nodiscard]] SceneDocument make_motion_bars_fixture(float camera_z);
+[[nodiscard]] SceneDocument make_particle_gallery_fixture(float camera_z);
 }

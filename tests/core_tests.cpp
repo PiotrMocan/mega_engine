@@ -9,6 +9,8 @@
 #include "performance_metrics.hpp"
 #include "png_encoder.hpp"
 #include "prefab_io.hpp"
+#include "particle_bursts.hpp"
+#include "vfx_json.hpp"
 #include "render_fixture_scene.hpp"
 #include "scene_document.hpp"
 #include "scene_history.hpp"
@@ -2274,7 +2276,9 @@ int main() {
         source_scene.exposure = vcr::ExposureSettings{.compensation_ev = 4.830075F};
         source_scene.weather = {.clouds = {.enabled = true, .coverage = 0.73F, .density = 1.25F,
             .base_height = 370, .thickness = 180, .wind_direction = 283, .wind_speed = 18,
-            .shadow_strength = 0.8F, .variation_chance = 0.1F, .variation_amount = 0.65F}, .transition_seconds = 6,
+            .shadow_strength = 0.8F, .variation_chance = 0.1F, .variation_amount = 0.65F,
+            .gradient_strength = 1, .gradient_heading = 80, .gradient_offset = -300, .gradient_width = 450,
+            .gradient_blend = 0.35F}, .transition_seconds = 6,
             .storm = {.rain_buildup = 0.75F, .enabled = true, .interval_seconds = 11.0F,
                       .flash_strength = 0.4F, .thunder_volume = 0.6F, .thunder_duration = 7.0F},
             .rain = {.enabled = true, .intensity = .43F, .fall_speed = 12, .splashes = .3F, .volume = .8F}};
@@ -2902,6 +2906,66 @@ int main() {
         const auto asset_root = prefab_dir / "assets";
         std::filesystem::create_directories(asset_root, fs_err);
         std::string error;
+
+        {
+            using enum vcr::ParticlePreset;
+            constexpr auto emitter_kind = vcr::SceneNodeKind::particle_emitter;
+            vcr::VfxSettings legacy;
+            expect(vcr::read_vfx({{"particles", 96}, {"lifetime", 2}, {"speed", 1.2}, {"radius", 0.08}},
+                emitter_kind, legacy) && legacy == vcr::VfxSettings{}, "legacy emitters retain their original motion and tint");
+            auto layer = vcr::particle_preset(lightning);
+            auto invalid = vcr::encode_vfx(layer.settings, emitter_kind);
+            invalid["seed"] = UINT64_MAX;
+            expect(!vcr::read_vfx(invalid, emitter_kind, legacy), "oversized particle seeds cannot wrap");
+            layer.settings.cpu_simulation = true;
+            expect(!vcr::valid_particle_emitter(layer.settings), "CPU ribbons are rejected");
+
+            vcr::SceneDocument effects;
+            const auto root = effects.create_node("Storm", vcr::SceneNodeKind::folder);
+            for (auto preset : {fire, smoke, lightning}) {
+                const auto id = effects.create_node("Layer", emitter_kind, root);
+                auto& node = effects.node(id)->get();
+                const auto preset_layer = vcr::particle_preset(preset);
+                node.vfx = preset_layer.settings;
+                node.vfx.seed = 12345;
+                node.vfx.cpu_simulation = preset == smoke;
+                node.material.base_color = preset_layer.color;
+            }
+            std::vector<vcr::SceneGpuInstance> cubes;
+            std::vector<vcr::SceneModelInstance> models;
+            std::vector<vcr::ScenePunctualLight> lights;
+            const auto layers = [&](vcr::SceneDocument& d) { return d.build_render_view(cubes, models, lights).effects; };
+            const auto same = [](const auto& a, const auto& b) { return a.settings == b.settings && a.color == b.color; };
+            const auto original = layers(effects);
+            vcr::SceneDocument scene_copy, prefab_copy;
+            vcr::PrefabInstantiateResult copy;
+            const auto particle_root = prefab_dir / "particle_assets";
+            std::filesystem::create_directories(particle_root, fs_err);
+            const auto scene_file = particle_root / "particles.json";
+            const std::string prefab = "prefabs/storm.vcrprefab.json";
+            expect(original.size() == 3 && vcr::save_scene_file(effects, scene_file, error) &&
+                vcr::load_scene_file(scene_file, scene_copy, error) && std::ranges::equal(original, layers(scene_copy), same),
+                "scene round trip preserves all particle layers");
+            expect(vcr::save_prefab_file(effects, root, particle_root, prefab, error) &&
+                vcr::instantiate_prefab_file(prefab_copy, particle_root, prefab, {}, copy, error) &&
+                copy.instantiated_nodes == 4 && std::ranges::equal(original, layers(prefab_copy), same),
+                "compound particle prefab retains its layers");
+
+            vcr::ParticleBursts bursts;
+            const auto bolt = vcr::particle_preset(lightning);
+            const auto puff = vcr::particle_preset(smoke);
+            const glm::mat4 world(1.F);
+            expect(bursts.emit(bolt, world) && bursts.emit(puff, world), "trigger multiple particle bursts");
+            bursts.advance(1.0);
+            expect(bursts.active().size() == 2 && bursts.active()[0].age == 0, "new bursts receive a full first frame");
+            bursts.advance(bolt.settings.lifetime);
+            expect(bursts.active().size() == 1 && bursts.active()[0].layer.settings == puff.settings,
+                "expiring one burst preserves other layers");
+            for (std::size_t i = 1; i < bursts.capacity; ++i) expect(bursts.emit(bolt, world), "fill particle burst pool");
+            expect(!bursts.emit(bolt, world) && bursts.peak() == bursts.capacity, "burst budget rejects overflow");
+            bursts.clear();
+            expect(bursts.empty() && bursts.peak() == 0 && bursts.emit(puff, world), "clearing releases burst slots");
+        }
 
         {
             vcr::SceneDocument meadow;

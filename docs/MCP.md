@@ -1,5 +1,63 @@
 # MCP control plane
 
+## Несколько агентов в одном редакторе (Windows)
+
+1. Откройте игру в редакторе. В **Window → Participants** нажмите **Share this editor**.
+   Панель показывает PID, имена подключённых агентов и занятые объекты. **Take over**
+   освобождает область для человека. **Stop sharing** отключает все сессии.
+   Эквивалент при запуске — `vulkan_editor.exe --project <папка игры> --agent-host`.
+2. В MCP-клиенте каждого участника задайте команду `python` (Windows Python 3.10+)
+   и аргументы `-B C:/GDF/mega_engine/scripts/editor_agents_mcp.py --name Lighting`.
+   Каждому участнику нужно своё имя. Если редакторов несколько, добавьте
+   `--editor-pid 12345` с PID из панели. Подключение локальное, в пределах учётной записи Windows.
+3. Вызовите `agent.nodes`, выберите UUID и вызовите `agent.claim`. Для работы
+   с потомками укажите `subtree: true`. После получения права перечитайте нужные
+   объекты. Передайте выданный `ticket` и массив `operations` в `agent.commit`.
+   Один успешный пакет создаёт одну запись в истории редактора и выдаёт новый
+   билет. После ошибки пакет не применяется. Потеряв ответ, проверьте сцену и
+   журнал перед повторной попыткой. Для освобождения используйте `agent.release`.
+   Изменения видны сразу; каноническую сцену сохраняет пользователь через **Ctrl+S**.
+
+```json
+{
+  "ticket": "<билет из agent.claim>",
+  "operations": [
+    {"op": "update", "uuid": "<UUID лампы>", "intensity_candela": 120, "range": 8},
+    {"op": "update", "uuid": "<UUID другой лампы в этой ветке>", "translation": [0, 3, 2]}
+  ]
+}
+```
+
+В пустой сцене или для новой независимой части уровня вызовите `agent.create_branch`
+с именем и новым UUID. Редактор создаст корневую папку и сразу выдаст билет на её ветку.
+
+Доступны переименование, видимость, локальный transform, интенсивность и дальность
+точечных источников и прожекторов. В зарезервированной ветке можно создавать
+`folder`, `cube`, `point_light`, `spot_light`, переносить и удалять потомков.
+Для создания передайте новый UUID, `name`, `parent` и `kind`. Корень резервации
+остаётся на месте. Проверка учитывает текущие значения, компоненты и структуру
+зарезервированной области. `agent.undo` отменяет последнюю собственную транзакцию
+при сохранении билета и отсутствии последующих правок документа.
+
+`agent.status` возвращает участников, области и события. Для следующего
+чтения передайте полученный `cursor` как `after`. Если `history_gap` равен
+`true`, обновите состояние через `agent.nodes`. Любой запрос продлевает срок
+сессии (по умолчанию 90 секунд). После обрыва право освобождается по истечении
+срока, для восстановления используйте `agent.reconnect`. На один редактор
+доступны 8 участников, по одной резервации до 256 узлов, до 64 операций
+в пакете и журнал последних 128 событий.
+
+Для игрового теста подключите ещё один адаптер с отдельным именем и флагом
+`--playtest`. Он экспортирует текущую сцену, копирует игровые ассеты и модуль
+в приватный проект в `%TEMP%` и предоставляет обычные **runtime MCP**-инструменты
+отдельной игры. Окно игры работает на отдельном рабочем столе Windows, звук
+отключён. Закройте игру через `engine.quit` или закройте stdin адаптера для
+уборки временного проекта. Проверка Windows из корня движка:
+
+```powershell
+python -B tests/editor_agents_smoke.py build/windows-release/bin/vulkan_editor.exe
+```
+
 ## Vegetation Studio authoring profile
 
 `vulkan_vegetation_studio.exe --mcp-stdio` exposes a dedicated standalone MCP server (`2025-11-25` over stdio) for procedural vegetation authoring, optimization profiling, and project publishing without altering `vulkan_editor`'s scene control plane. It redirects internal `std::cout` logs to `stderr`, provides 17 tools (`veg.list_presets`, `veg.get_state`, `veg.apply_preset`, `veg.set_recipe`, `veg.randomize_seed`, `veg.paint_foliage`, `veg.undo_paint`, `veg.redo_paint`, `veg.clear_paint`, `veg.set_arena`, `veg.set_camera`, `veg.export_to_project`, `veg.open_from_project`, `veg.list_project_vegetation`, `render.get_metrics`, `capture.screenshot`, `engine.quit`), and can be verified end-to-end with `scripts\vegetation_studio_mcp_smoke.ps1` (see `docs/VEGETATION_STUDIO.md`).

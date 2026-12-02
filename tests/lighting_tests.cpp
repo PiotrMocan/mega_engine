@@ -289,11 +289,19 @@ int main() {
         weather.clouds.coverage = 1;
         weather.clouds.variation_chance = 0.80F;
         weather.clouds.variation_amount = 0.95F;
+        weather.clouds.gradient_strength = 1;
+        weather.clouds.gradient_heading = 350;
+        weather.clouds.gradient_offset = -800;
+        weather.clouds.gradient_width = 200;
+        weather.clouds.gradient_blend = 0.25F;
         weather.transition_seconds = 4;
         system.set(weather);
         expect(system.offset_x() == x && system.offset_z() == z, "wind edits preserve position");
         system.advance(2);
         expect(std::abs(system.clouds().wind_direction) < 0.001F &&
+               system.clouds().gradient_strength == 0.5F && system.clouds().gradient_heading == 355 &&
+               system.clouds().gradient_offset == -400 && system.clouds().gradient_width == 400 &&
+               system.clouds().gradient_blend == 0.5F &&
                std::abs(system.clouds().coverage - 0.775F) < 0.001F, "shortest heading and smooth cloud blend");
         expect(std::abs(system.clouds().variation_chance - 0.40F) < 1e-5F &&
                std::abs(system.clouds().variation_amount - 0.70F) < 1e-5F, "variation controls blend independently");
@@ -321,6 +329,9 @@ int main() {
         expect(system.offset_x() == 4097.0, "regional field moves continuously past the old wind period");
         system.advance(1048576.0);
         expect(system.offset_x() == 4097.0, "wind wraps at the common period of all fields");
+        expect(system.wrapped_travel_x() == 1048576.0, "a non-repeating front keeps moving across wind wrap");
+        system.reset(weather);
+        expect(system.offset_x() == 0 && system.wrapped_travel_x() == 0, "new runs restore the authored front");
     }
     {
         WeatherSystem weather;

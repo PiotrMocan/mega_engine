@@ -69,6 +69,28 @@ void add_aa_box(
 
 } // namespace
 
+SceneDocument make_particle_gallery_fixture(float camera_z) {
+    SceneDocument scene;
+    const auto place = [&](const char* name, ParticlePreset preset, glm::vec3 position) {
+        const auto layer = particle_preset(preset);
+        const auto id = scene.create_node(name, SceneNodeKind::particle_emitter);
+        auto& node = scene.node(id).value().get();
+        node.vfx = layer.settings;
+        node.material.base_color = layer.color;
+        node.transform.translation = position;
+        return id;
+    };
+    const float z = camera_z - 6.5F;
+    place("Fire", ParticlePreset::fire, {-3.2F, 0.5F, z});
+    const auto smoke = place("Smoke", ParticlePreset::smoke, {0, 0.5F, z});
+    scene.node(smoke)->get().vfx.cpu_simulation = true;
+    const auto bolt = place("Lightning", ParticlePreset::lightning, {3.4F, 4.35F, z});
+    scene.node(bolt)->get().transform.rotation_degrees.z = 172.F;
+    add_fixture_cube(scene, "Floor", {0, 0.15F, z}, {8, 0.3F, 4}, {0.17F, 0.19F, 0.22F}, 1.F);
+    static_cast<void>(scene.create_node("Sun", SceneNodeKind::directional_light));
+    return scene;
+}
+
 SceneDocument make_cascade_cache_fixture(float camera_z) {
     assert(std::isfinite(camera_z));
     SceneDocument scene;

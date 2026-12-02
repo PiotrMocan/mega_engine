@@ -68,15 +68,16 @@ struct alignas(16) LightingUniforms {
     glm::vec4 cloud_layer{}; // base, thickness, coverage, density
     glm::vec4 cloud_wind_shadow{}; // advected world X/Z, shadow strength
     glm::vec4 cloud_variation{}; // affected fraction, signed deviation range, vertical bounds in metres (min/max)
-    glm::vec4 cloud_storm{}; // rain buildup, inverse square of glow radius
+    glm::vec4 cloud_storm{}; // rain buildup, inverse square of glow radius, cloud-front edge blending
     glm::vec4 cloud_flash{}; // world-space discharge center, radiant strength
     glm::vec4 rain{}; // intensity, accumulated wetness, splash gain, seconds
     glm::vec4 rain_motion{}; // displacement in the wrapping local volume, shelter count
     glm::vec4 rain_velocity{};
     std::array<TransformRows, 8> rain_shelters{}; // world to unit box
     glm::vec4 cloud_cache{}; // world X/Z center, tile width, reference height for shadows
+    glm::vec4 cloud_gradient{}; // normal / width, front offset / width in wind space, strength
 };
-static_assert(sizeof(LightingUniforms) == 1056);
+static_assert(sizeof(LightingUniforms) == 1072);
 static_assert(sizeof(GiTriangle) == 48);
 struct LightingStatistics {
     std::uint64_t shadow_passes = 0, shadow_tiles = 0;

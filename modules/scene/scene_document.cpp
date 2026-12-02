@@ -1114,14 +1114,21 @@ void SceneDocument::build_hierarchy_rows(
 
 void SceneDocument::build_node_records(
     std::vector<SceneNodeRecord>& output) const {
-    output.clear();
-    output.reserve(live_count_);
-    std::vector<std::uint32_t> ancestor_records;
-    ancestor_records.reserve(live_count_);
+    static_cast<void>(build_node_records(output, {}, true, max_scene_nodes));
+}
 
-    std::uint32_t index = first_root_;
+bool SceneDocument::build_node_records(std::vector<SceneNodeRecord>& output,
+    SceneNodeId root, bool descendants, std::size_t limit) const {
+    output.clear();
+    if (root && !valid(root)) return false;
+    if (!root) output.reserve(live_count_);
+    std::vector<std::uint32_t> ancestor_records;
+    if (!root) ancestor_records.reserve(live_count_);
+
+    std::uint32_t index = root ? root.index : first_root_;
     std::uint32_t depth = 0U;
     while (index != invalid_scene_node_index) {
+        if (output.size() == limit) return false;
         const SceneNodeId current_id = id_for_index(index);
         const std::uint32_t record_index =
             static_cast<std::uint32_t>(output.size());
@@ -1206,8 +1213,11 @@ void SceneDocument::build_node_records(
         } else {
             ancestor_records[depth] = record_index;
         }
+        if (!descendants) break;
         index = traversal_next(index, depth, true);
+        if (root && depth == 0U) break;
     }
+    return true;
 }
 
 void SceneDocument::build_world_nodes(

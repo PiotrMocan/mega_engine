@@ -8,10 +8,23 @@ layout(set=LIGHTING_SET, binding=CLOUD_NOISE_BINDING) uniform sampler3D cloudNoi
 // Integrate in world metres along the actual ray, including cameras inside or above the layer.
 vec2 cloudInterval(vec3 origin, vec3 ray, float limit) {
     vec2 planes = lighting.cloudVariation.zw - origin.y;
-    if (abs(ray.y) < 1e-6)
-        return planes.x <= 0.0 && planes.y >= 0.0 ? vec2(0.0, limit) : vec2(0.0);
-    vec2 t = planes / ray.y;
-    return clamp(vec2(min(t.x, t.y), max(t.x, t.y)), 0.0, limit);
+    vec2 interval = vec2(0.0, limit);
+    if (abs(ray.y) < 1e-6) {
+        if (planes.x > 0.0 || planes.y < 0.0) return vec2(0.0);
+    } else {
+        vec2 t = planes / ray.y;
+        interval = clamp(vec2(min(t.x, t.y), max(t.x, t.y)), 0.0, limit);
+    }
+    // At full gradient the clear half-space contains no cloud or shadow casters.
+    if (lighting.cloudGradient.w == 1.0) {
+        float remaining = lighting.cloudGradient.z + 0.5 -
+            dot(origin.xz - lighting.cloudWindShadow.xy, lighting.cloudGradient.xy);
+        float slope = dot(ray.xz, lighting.cloudGradient.xy);
+        if (slope > 0.0) interval.y = min(interval.y, remaining / slope);
+        else if (slope < 0.0) interval.x = max(interval.x, remaining / slope);
+        else if (remaining <= 0.0) return vec2(0.0);
+    }
+    return interval;
 }
 
 float cloudDepthBlend() {
@@ -51,15 +64,20 @@ struct CloudFormation {
     float thickness;
     float density;
     float threshold;
+    float cover;
+    float clearThreshold;
+    float cloudyWeight;
+    float deckWeight;
 };
 
 CloudFormation mixFormation(CloudFormation a, CloudFormation b, float t) {
     return CloudFormation(mix(a.uv, b.uv, t), mix(a.center, b.center, t),
-        mix(a.thickness, b.thickness, t), mix(a.density, b.density, t), mix(a.threshold, b.threshold, t));
+        mix(a.thickness, b.thickness, t), mix(a.density, b.density, t), a.threshold, a.cover,
+        a.clearThreshold, a.cloudyWeight, a.deckWeight);
 }
 
 CloudFormation variedFormation(CloudFormation f, vec2 position, int cellWidth) {
-    float cover = lighting.cloudLayer.z;
+    float cover = f.cover;
     position /= float(cellWidth);
     ivec2 cell = ivec2(floor(position)) * cellWidth;
     vec3 own = cloudTraits(cell);
@@ -88,8 +106,13 @@ CloudFormation variedFormation(CloudFormation f, vec2 position, int cellWidth) {
     return f;
 }
 
+float cloudShapeThreshold(float cover, float regionalBias) {
+    return cover > 0.0 ? (1.0 - cover) * (1.02 - cover * regionalBias) : 2.0;
+}
+
 CloudFormation cloudFormation(vec2 worldXZ) {
-    vec2 xz = (worldXZ - lighting.cloudWindShadow.xy) / 1024.0;
+    vec2 windSpace = worldXZ - lighting.cloudWindShadow.xy;
+    vec2 xz = windSpace / 1024.0;
     vec3 grid = vec3((3.0 * xz.x - xz.y) / 8.0, (xz.x + 3.0 * xz.y) / 8.0,
         dot(xz, vec2(5.0, -3.0)) / 16.0 + 17.25);
     vec3 t = fract(grid);
@@ -98,8 +121,34 @@ CloudFormation cloudFormation(vec2 worldXZ) {
     vec2 position = xz + region.xy * 1.35;
     float deep = cloudDepthBlend();
     float cover = lighting.cloudLayer.z;
-    float threshold = (1.0 - cover) * (1.02 - 4.0 * cover * region.z * mix(0.55, 0.12, deep));
-    CloudFormation f = CloudFormation(position * 0.5, 0.5, 1.0, 1.0, threshold);
+    float regionalBias = 4.0 * region.z * mix(0.55, 0.12, deep);
+    float cloudyCover = cover;
+    float clearThreshold = 0.0;
+    float cloudyWeight = 1.0;
+    float clearDeck = 0.0;
+    if (lighting.cloudGradient.w > 0.0) {
+        float distance = dot(windSpace, lighting.cloudGradient.xy) - lighting.cloudGradient.z;
+        float across = smoothstep(-0.5, 0.5, distance);
+        cover *= 1.0 - lighting.cloudGradient.w * across;
+        cloudyCover = cover;
+        float blend = lighting.cloudStorm.z;
+        if (blend > 0.0 && abs(distance) < 0.5) {
+            float dry = lighting.cloudLayer.z * (1.0 - lighting.cloudGradient.w);
+            cloudyCover = mix(cover, lighting.cloudLayer.z, blend);
+            float clearCover = mix(cover, dry, blend);
+            clearThreshold = cloudShapeThreshold(clearCover, regionalBias);
+            clearDeck = smoothstep(0.92, 1.0, clearCover);
+            // Blend extinction between the two cloud profiles. Low densities
+            // still accumulate along long rays, so give thin wisps more of the
+            // transition band. The regional noise tap already follows the wind.
+            float t = 0.5 - distance;
+            t += 1.8 * blend * region.x * t * (1.0 - t);
+            cloudyWeight = (exp2(8.0 * t) - 1.0) / 255.0;
+        }
+    }
+    float deckWeight = mix(clearDeck, smoothstep(0.92, 1.0, cloudyCover), cloudyWeight);
+    CloudFormation f = CloudFormation(position * 0.5, 0.5, 1.0, 1.0,
+        cloudShapeThreshold(cloudyCover, regionalBias), cover, clearThreshold, cloudyWeight, deckWeight);
     if (lighting.cloudVariation.x <= 0.0 || lighting.cloudVariation.y <= 0.0) return f;
     // Vary an entire updraft together. Applying a km of height displacement
     // to tiny patches of a deep bank carves vertical shafts through it.
@@ -113,7 +162,7 @@ float cloudDensity(vec3 p, vec2 weights, CloudFormation f, out float h) {
     h = (baseH - f.center) / f.thickness + 0.5;
     // Near full cover the formations merge into a continuous lower deck.
     float deckH = (baseH - cloudDeckCenter) / cloudDeckHalfWidth;
-    float deck = smoothstep(0.92, 1.0, lighting.cloudLayer.z) * cloudDeckPeak * max(0.0, 1.0 - abs(deckH));
+    float deck = f.deckWeight * cloudDeckPeak * max(0.0, 1.0 - abs(deckH));
     float deckLightHeight = clamp(0.5 + 0.5 * deckH, 0.0, 1.0);
     if (h <= 0.0 || h >= 1.0) { h = deckLightHeight; return deck; }
     // Deep convection grows into km-wide lobes. Crossfade fixed world-space
@@ -142,11 +191,26 @@ float cloudDensity(vec3 p, vec2 weights, CloudFormation f, out float h) {
     float shoulder = 2.0 * h - 1.0;
     float shape = body + (erosion - 0.5) * 0.24;
     shape += 0.035 - 0.22 * shoulder * shoulder;
-    float formationDensity = clamp((shape - f.threshold - 0.14 * (1.0 - envelope)) * 6.0, 0.0, 1.4) * envelope * f.density;
+    shape -= 0.14 * (1.0 - envelope);
+    float bodyDensity = clamp((shape - f.threshold) * 6.0, 0.0, 1.4);
+    if (f.cloudyWeight < 1.0) {
+        float clearDensity = clamp((shape - f.clearThreshold) * 6.0, 0.0, 1.4);
+        bodyDensity = mix(clearDensity, bodyDensity, f.cloudyWeight);
+    }
+    float formationDensity = bodyDensity * envelope * f.density;
     // Match scattering height to the medium contributing the opacity. Switching
     // height abruptly at the top/bottom of a thin formation makes dark outlines.
     if (deck > 0.0) h = mix(deckLightHeight, h, formationDensity / (formationDensity + deck));
     return max(deck, formationDensity);
+}
+
+float cloudDeckIntegral(float originY, float sunY, vec2 interval, float deckWeight) {
+    float thickness = lighting.cloudLayer.y;
+    vec2 baseH = (originY + interval * sunY - lighting.cloudLayer.x) / thickness;
+    vec2 h = clamp(0.5 + 0.5 * (baseH - cloudDeckCenter) / cloudDeckHalfWidth, 0.0, 1.0);
+    vec2 area = mix(h * h, 0.5 - (1.0 - h) * (1.0 - h), greaterThan(h, vec2(0.5)));
+    return deckWeight * (2.0 * cloudDeckHalfWidth * cloudDeckPeak)
+        * (area.y - area.x) * thickness / sunY;
 }
 
 float cloudSunTransmission(vec3 origin, vec3 sun) {
@@ -163,11 +227,14 @@ float cloudSunTransmission(vec3 origin, vec3 sun) {
     int samples = columns == 1 ? 3 : 2;
     float columnLength = distance / float(columns);
     float integral = 0.0;
+    float localDeck = 0.0;
     for (int j = 0; j < columns; ++j) {
         float begin = interval.x + float(j) * columnLength;
         float end = begin + columnLength;
         float mid = (begin + end) * 0.5;
         CloudFormation f = cloudFormation(origin.xz + sun.xz * mid);
+        if (lighting.cloudGradient.w > 0.0 && f.deckWeight > 0.0)
+            localDeck += cloudDeckIntegral(origin.y, sun.y, vec2(begin, end), f.deckWeight);
         vec2 heights = lighting.cloudLayer.x + thickness * (f.center + vec2(-0.5, 0.5) * f.thickness);
         vec2 bounds = clamp((heights - origin.y) / sun.y, begin, end);
         if (bounds.y <= bounds.x) continue;
@@ -184,10 +251,8 @@ float cloudSunTransmission(vec3 origin, vec3 sun) {
     // Integrate the continuous overcast deck even when a raised or thin
     // formation's local bounds exclude it. Its vertical profile is triangular.
     if (lighting.cloudLayer.z > 0.92) {
-        vec2 baseH = (origin.y + interval * sun.y - lighting.cloudLayer.x) / thickness;
-        vec2 h = clamp(0.5 + 0.5 * (baseH - cloudDeckCenter) / cloudDeckHalfWidth, 0.0, 1.0);
-        vec2 area = mix(h * h, 0.5 - (1.0 - h) * (1.0 - h), greaterThan(h, vec2(0.5)));
-        float deck = smoothstep(0.92, 1.0, lighting.cloudLayer.z) * (2.0 * cloudDeckHalfWidth * cloudDeckPeak) * (area.y - area.x) * thickness / sun.y;
+        float deck = lighting.cloudGradient.w > 0.0 ? localDeck :
+            cloudDeckIntegral(origin.y, sun.y, interval, smoothstep(0.92, 1.0, lighting.cloudLayer.z));
         integral = max(integral, deck);
     }
     float opticalDepth = integral * (12.0 * lighting.cloudLayer.w / thickness);

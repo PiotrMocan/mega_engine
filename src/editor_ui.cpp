@@ -1,4 +1,5 @@
 #include "editor_ui.hpp"
+#include "editor_agents.hpp"
 
 #include "asset_importer.hpp"
 #include "cinematic_camera.hpp"
@@ -1626,6 +1627,54 @@ void draw_node_uuid_binder(
 
 EditorUi::EditorUi() = default;
 
+void EditorUi::start_agent_host() {
+    if (!agents_) agents_ = std::make_unique<EditorAgents>();
+}
+void EditorUi::tick_agents(SceneDocument& scene) {
+    if (agents_) agents_->tick(scene, *this);
+}
+bool EditorUi::agent_reserved(const SceneDocument& scene, SceneNodeId id, bool subtree) const noexcept {
+    return agents_ && agents_->owner(scene, id, subtree);
+}
+bool EditorUi::agent_edit_in_progress() const noexcept {
+    return inspector_edit_snapshot_.has_value() || gizmo_edit_snapshot_.has_value() ||
+           ImGui::IsAnyItemActive() || ImGuizmo::IsUsing();
+}
+bool EditorUi::selection_reserved(const SceneDocument& scene, bool subtree) const {
+    if (!agents_ || !agents_->claimed()) return false;
+    if (agents_->owner(scene, selected_node_, subtree)) return true;
+    return group_anchor_ == selected_node_ && std::ranges::any_of(additional_selection_,
+        [&](SceneNodeId id) { return agents_->owner(scene, id, subtree) != nullptr; });
+}
+bool EditorUi::agent_scope_busy(const SceneDocument& scene, SceneNodeId root, bool subtree) const {
+    if (!agent_edit_in_progress()) return false;
+    const auto ancestor = [&](SceneNodeId node, SceneNodeId target) {
+        for (; node; node = scene.parent(node)) if (node == target) return true;
+        return false;
+    };
+    const auto overlaps = [&](SceneNodeId selected) {
+        return ancestor(root, selected) || (subtree && ancestor(selected, root));
+    };
+    return overlaps(selected_node_) || (group_anchor_ == selected_node_ &&
+        std::ranges::any_of(additional_selection_, overlaps));
+}
+bool EditorUi::agent_selection_valid(const SceneDocument& document) const noexcept {
+    if (selected_node_ && !document.valid(selected_node_)) return false;
+    return group_anchor_ != selected_node_ || std::ranges::all_of(additional_selection_,
+        [&](SceneNodeId id) { return document.valid(id); });
+}
+void EditorUi::checkpoint_agent_transaction(const SceneDocument& scene) {
+    // Finish the pre-commit portion of a drag on a different object. A
+    // subsequent drag delta must start from the document containing this commit.
+    for (auto* snapshot : {&inspector_edit_snapshot_, &gizmo_edit_snapshot_}) {
+        if (*snapshot) {
+            push_undo_snapshot(std::move(**snapshot));
+            snapshot->reset();
+        }
+    }
+    checkpoint_scene(scene);
+}
+
 EditorUi::~EditorUi() noexcept {
     shutdown();
 }
@@ -1750,6 +1799,7 @@ void EditorUi::initialize(
 }
 
 void EditorUi::shutdown() noexcept {
+    agents_.reset();
     if (renderer_ == nullptr) {
         return;
     }
@@ -2125,6 +2175,7 @@ std::vector<SceneNodeId> EditorUi::selection_roots(const SceneDocument& scene) c
 }
 
 void EditorUi::snap_selection(SceneDocument& scene, Renderer& renderer) {
+    if (selection_reserved(scene, true)) { asset_error_ = "Selection reserved by an agent."; return; }
     const auto roots = selection_roots(scene);
     SceneDocument receivers(scene);
     for (auto id : roots) receivers.node(id)->get().visible = false;
@@ -2180,6 +2231,7 @@ bool EditorUi::duplicate_selection(
     SceneDocument& scene,
     std::uint32_t& duplicated_nodes,
     std::string& error) {
+    if (selection_reserved(scene, true)) { error = "Selection reserved by an agent."; return false; }
     stop_sequencer_preview(scene);
     if (play_state_ != EditorPlayState::edit ||
         !scene.valid(selected_node_)) {
@@ -2389,6 +2441,18 @@ void EditorUi::begin_frame(
         reset_layout_requested_ = false;
     }
     build_main_menu(scene, renderer, camera);
+    if (agents_panel_open_) {
+        if (ImGui::Begin("Participants", &agents_panel_open_)) {
+            if (agents_) {
+                agents_->panel(scene);
+                if (ImGui::Button("Stop sharing")) agents_.reset();
+            } else if (ImGui::Button("Share this editor")) {
+                try { start_agent_host(); }
+                catch (const std::exception& e) { asset_error_ = e.what(); }
+            }
+        }
+        ImGui::End();
+    }
     build_toolbar(scene, renderer, camera);
     build_hierarchy(scene);
     build_inspector(scene, renderer, camera);
@@ -2408,7 +2472,7 @@ void EditorUi::begin_frame(
     build_audio_input_panel();
     build_animation_gameplay_panel(scene, renderer);
     build_ui_localization_panel(scene, renderer);
-    build_weather_panel(scene, renderer);
+    build_weather_panel(scene, renderer, camera);
     build_sequencer_panel(scene, renderer, camera);
     build_navigation_ai_panel(scene, renderer, camera);
     build_performance(scene, renderer, performance);
@@ -2681,6 +2745,7 @@ void EditorUi::build_main_menu(
             scene.valid(selected_node_)
             ? selected_node_
             : SceneNodeId{};
+        ImGui::BeginDisabled(agent_reserved(scene, parent));
         if (ImGui::MenuItem(
                 "Add folder",
                 nullptr,
@@ -2851,6 +2916,7 @@ void EditorUi::build_main_menu(
                 hierarchy_revision_ = 0U;
             }
         }
+        ImGui::EndDisabled();
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Assets")) {
@@ -2868,6 +2934,7 @@ void EditorUi::build_main_menu(
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Window")) {
+        ImGui::MenuItem("Participants", nullptr, &agents_panel_open_);
         ImGui::MenuItem("Weather", nullptr, &weather_panel_open_);
         bool material_open =
             material_editor_ != nullptr &&
@@ -3141,11 +3208,19 @@ void EditorUi::build_hierarchy(SceneDocument& scene) {
             ImGui::PushID(static_cast<int>(row.id.generation));
             const bool selected = selected_node_ == row.id || (group_anchor_ == selected_node_ &&
                 std::ranges::find(additional_selection_, row.id) != additional_selection_.end());
+            const char* row_label = node.name.c_str();
+            std::array<char, max_scene_node_name_bytes + 72> participant_label;
+            if (agents_) {
+                if (const char* owner = agents_->owner(scene, row.id)) {
+                    std::snprintf(participant_label.data(), participant_label.size(), "[%s] %s", owner, row_label);
+                    row_label = participant_label.data();
+                }
+            }
             const EditorTreeRowResult row_result =
                 ui_kit_.hierarchy_row(
                     "Node",
                     node_icon(node.kind),
-                    node.name.c_str(),
+                    row_label,
                     row.depth,
                     row.has_children &&
                         hierarchy_filter_[0] == '\0',
@@ -3375,7 +3450,9 @@ void EditorUi::build_inspector(
 
     const bool editable =
         play_state_ == EditorPlayState::edit && !sequencer_preview_active();
-    ImGui::BeginDisabled(!editable);
+    const char* reserved_by = agents_ ? agents_->owner(scene, selected_node_, true) : nullptr;
+    if (reserved_by) ImGui::TextDisabled("Branch reserved by %s. See Window > Participants.", reserved_by);
+    ImGui::BeginDisabled(!editable || reserved_by);
     if (name_buffer_node_ != selected_node_) {
         selected_name_buffer_.fill('\0');
         const std::size_t copy_size = std::min(
@@ -3561,11 +3638,45 @@ void EditorUi::build_inspector(
         ui_kit_.section_header(EditorIcon::ground, emitter ? "VFX emitter" : "Decal projector");
         changed |= ImGui::ColorEdit4("Color and opacity", &node.material.base_color.x);
         if (emitter) {
-            changed |= ImGui::Checkbox("Simulate on CPU", &node.vfx.cpu_simulation);
-            changed |= ImGui::SliderInt("Particles", &node.vfx.particles, 1, 4096, "%d", ImGuiSliderFlags_AlwaysClamp);
-            changed |= ImGui::SliderFloat("Lifetime (s)", &node.vfx.lifetime, 0.05F, 60.0F, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            changed |= ImGui::SliderFloat("Speed (m/s)", &node.vfx.speed, 0, 32, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            changed |= ImGui::SliderFloat("Radius (m)", &node.vfx.radius, 0.005F, 5, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::BeginCombo("Apply preset", "Choose preset...")) {
+                constexpr const char* names[]{"Basic", "Fire", "Smoke", "Lightning"};
+                for (int i = 0; i < IM_ARRAYSIZE(names); ++i) {
+                    if (ImGui::Selectable(names[i])) {
+                        const auto layer = particle_preset(static_cast<ParticlePreset>(i));
+                        node.vfx = layer.settings;
+                        node.material.base_color = layer.color;
+                        changed = true;
+                    }
+                }
+                ImGui::EndCombo();
+            }
+            auto& s = node.vfx;
+            int shape = static_cast<int>(s.shape);
+            if (ImGui::Combo("Shape", &shape, "Soft sprite\0Flame\0Cloud\0Lightning ribbon\0")) {
+                s.shape = static_cast<ParticleShape>(shape);
+                if (s.shape == ParticleShape::ribbon) s.cpu_simulation = false;
+                changed = true;
+            }
+            const bool ribbon = s.shape == ParticleShape::ribbon;
+            constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
+            changed |= ImGui::Checkbox("Additive blending", &s.additive);
+            changed |= ImGui::ColorEdit4("End tint multiplier", &s.end_tint.x);
+            changed |= ImGui::SliderFloat("Brightness", &s.brightness, 0, 16, "%.2f", clamp);
+            changed |= ImGui::SliderInt(ribbon ? "Segments per strand" : "Particles", &s.particles, 1, 4096, "%d", clamp);
+            changed |= ImGui::SliderFloat(ribbon ? "Flash interval (s)" : "Lifetime (s)", &s.lifetime, 0.05F, 60.F, "%.2f", clamp);
+            changed |= ImGui::SliderFloat("Radius (m)", &s.radius, 0.005F, 5, "%.3f", clamp);
+            changed |= ImGui::SliderFloat(ribbon ? "Jitter (m)" : "Spread", &s.spread, 0, 8, "%.2f", clamp);
+            changed |= ImGui::SliderInt("Seed", &s.seed, 0, 65535, "%d", clamp);
+            if (ribbon) {
+                changed |= ImGui::DragFloat("Length along local Y (m)", &s.beam_length, 0.05F, 0.01F, 1000.F, "%.2f", clamp);
+                changed |= ImGui::SliderInt("Branches", &s.branches, 0, 4, "%d", clamp);
+            } else {
+                changed |= ImGui::Checkbox("Simulate on CPU", &s.cpu_simulation);
+                changed |= ImGui::DragFloat("Source radius (m)", &s.source_radius, 0.02F, 0, 32, "%.2f", clamp);
+                changed |= ImGui::SliderFloat("Speed (m/s)", &s.speed, 0, 32, "%.2f", clamp);
+                changed |= ImGui::SliderFloat("Turbulence (m)", &s.turbulence, 0, 8, "%.2f", clamp);
+                changed |= ImGui::SliderFloat("End radius multiplier", &s.end_size, 0, 16, "%.2f", clamp);
+            }
         } else {
             int pattern = static_cast<int>(node.vfx.pattern);
             constexpr const char* patterns[]{"Impact", "Footprint", "Dirt", "Puddle"};
@@ -7220,7 +7331,8 @@ void EditorUi::build_viewport(
 
     bool gizmo_over = false;
     bool gizmo_using = false;
-    if (editable && !placing_piece && !sequencer_preview_active() && scene.valid(selected_node_)) {
+    if (editable && !placing_piece && !sequencer_preview_active() && scene.valid(selected_node_) &&
+        !selection_reserved(scene, true)) {
         if (auto world = scene_world_matrix(scene, selected_node_)) {
             ImGuizmo::SetDrawlist(ImGui::GetWindowDrawList());
             ImGuizmo::SetRect(
@@ -7922,6 +8034,10 @@ void EditorUi::draw_surface_tools(SceneDocument& scene, Renderer& renderer, FlyC
     const bool river = ImGui::Button("Bake river");
     ImGui::EndDisabled();
     if (!bake_terrain && !road && !river) return;
+    if (agent_reserved(scene, bake_terrain ? scene.find_by_uuid(terrain_edit_target_) : selected_node_)) {
+        asset_error_ = "Target reserved by an agent.";
+        return;
+    }
 
     stop_sequencer_preview(scene, &renderer, &camera);
     const auto source = scene.spline(selected_node_);
@@ -8528,6 +8644,7 @@ bool EditorUi::add_model_asset_to_scene(
             selected && selected->get().kind == SceneNodeKind::folder) {
             parent = selected_node_;
         }
+        if (agent_reserved(scene, parent)) { asset_error_ = "Parent reserved by an agent."; return false; }
         checkpoint_scene(scene);
         const SceneNodeId emitter = scene.create_node(
             std::string(emitter_name), SceneNodeKind::folder, parent);
@@ -8648,6 +8765,7 @@ bool EditorUi::add_model_asset_to_scene(
             selected->get().kind == SceneNodeKind::folder) {
             parent = selected_node_;
         }
+        if (agent_reserved(scene, parent)) { asset_error_ = "Parent reserved by an agent."; return false; }
         checkpoint_scene(scene);
         const SceneNodeId model = scene.create_node(
             std::string(name), SceneNodeKind::model, parent);
@@ -10795,7 +10913,14 @@ bool EditorUi::mcp_sequencer_set_playback(
     return true;
 }
 
-void EditorUi::build_weather_panel(SceneDocument& scene, Renderer& renderer) {
+void EditorUi::set_weather_preview(bool enabled, const SceneDocument& scene, Renderer& renderer) {
+    if (weather_preview_ == enabled) return;
+    weather_preview_ = enabled;
+    if (play_state_ == EditorPlayState::edit)
+        renderer.reset_weather(enabled ? scene.weather : WeatherSettings{});
+}
+
+void EditorUi::build_weather_panel(SceneDocument& scene, Renderer& renderer, const FlyCamera& camera) {
     if (!weather_panel_open_) return;
     ImGui::SetNextWindowSize(ImVec2(410, 720), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Weather", &weather_panel_open_)) {
@@ -10803,6 +10928,10 @@ void EditorUi::build_weather_panel(SceneDocument& scene, Renderer& renderer) {
         auto weather = scene.weather;
         auto& c = weather.clouds;
         bool clock_changed = false;
+        bool preview = weather_preview_;
+        ImGui::BeginDisabled(play_state_ != EditorPlayState::edit);
+        if (ImGui::Checkbox("Preview weather in Edit", &preview)) set_weather_preview(preview, scene, renderer);
+        ImGui::EndDisabled();
         ImGui::SeparatorText("Time of day");
         float hour = static_cast<float>(lighting.hour);
         float day = static_cast<float>(lighting.day_seconds);
@@ -10835,6 +10964,26 @@ void EditorUi::build_weather_panel(SceneDocument& scene, Renderer& renderer) {
         constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
         changed |= ImGui::SliderFloat("Coverage", &c.coverage, 0, 1, "%.2f", clamp);
         changed |= ImGui::SliderFloat("Density", &c.density, 0, 4, "%.2f", clamp);
+        changed |= ImGui::SliderFloat("Initial cloud gradient", &c.gradient_strength, 0, 1, "%.2f", clamp);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("At 1, the sky clears on one side of a front carried by the wind.");
+        if (c.gradient_strength > 0) {
+            changed |= ImGui::SliderFloat("Gradient heading", &c.gradient_heading, 0, 360, "%.0f deg", clamp);
+            changed |= ImGui::DragFloat("Start offset", &c.gradient_offset, 10, -1000000, 1000000, "%.0f m", clamp);
+            changed |= ImGui::DragFloat("Gradient width", &c.gradient_width, 5, 1, 100000, "%.0f m", clamp);
+            float blend = c.gradient_blend * 100.0F;
+            if (ImGui::SliderFloat("Edge blending", &blend, 0, 100, "%.0f%%", clamp)) {
+                c.gradient_blend = blend * 0.01F;
+                changed = true;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Fade cloud density across the front. Higher values leave more translucent wisps.");
+            if (ImGui::Button("Center start at camera")) {
+                const float heading = glm::radians(c.gradient_heading);
+                const auto eye = camera.position();
+                c.gradient_offset = std::clamp(eye.x * std::cos(heading) + eye.z * std::sin(heading),
+                    -1000000.0F, 1000000.0F);
+                changed = true;
+            }
+        }
         float chance = c.variation_chance * 100.0F;
         if (ImGui::SliderFloat("Varied formations", &chance, 0, 100, "%.0f%%", clamp)) {
             c.variation_chance = chance * 0.01F;
@@ -10873,7 +11022,10 @@ void EditorUi::build_weather_panel(SceneDocument& scene, Renderer& renderer) {
         changed |= ImGui::SliderFloat("Thunder volume", &storm.thunder_volume, 0, 1, "%.2f", clamp);
         changed |= ImGui::DragFloat("Thunder duration", &storm.thunder_duration, 0.1F, 0.5F, 15, "%.1f s", clamp);
         ImGui::BeginDisabled(!c.enabled || c.coverage <= 0 || c.density <= 0 || renderer.thunderstorm().running());
-        if (ImGui::Button("Start simulation")) renderer.thunderstorm().set_override(true);
+        if (ImGui::Button("Start simulation")) {
+            if (play_state_ == EditorPlayState::edit) set_weather_preview(true, scene, renderer);
+            renderer.thunderstorm().set_override(true);
+        }
         ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Stop simulation")) renderer.thunderstorm().set_override(false);
@@ -13185,6 +13337,19 @@ std::string_view EditorUi::asset_import_status() const noexcept {
 
 void EditorUi::apply_deferred_scene_commands(
     SceneDocument& scene) {
+    if (agents_ && agents_->claimed()) {
+        if (agents_->owner(scene, pending_reparent_child_, true) ||
+            agents_->owner(scene, pending_reparent_parent_)) {
+            pending_reparent_child_ = {};
+            pending_reparent_parent_ = {};
+            asset_error_ = "Cannot reparent a reserved branch.";
+        }
+        if (pending_delete_ && (agents_->owner(scene, pending_delete_, true) ||
+            (pending_delete_ == selected_node_ && selection_reserved(scene, true)))) {
+            pending_delete_ = {};
+            asset_error_ = "Cannot remove a reserved branch.";
+        }
+    }
     if (play_state_ == EditorPlayState::edit &&
         (scene.valid(pending_duplicate_) ||
          (pending_reparent_child_ && pending_reparent_parent_) ||

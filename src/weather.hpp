@@ -18,6 +18,11 @@ struct CloudSettings {
     float shadow_strength = 1.0F;
     float variation_chance = 0.0F;
     float variation_amount = 0.45F;
+    float gradient_strength = 0.0F;
+    float gradient_heading = 0.0F;
+    float gradient_offset = 0.0F; // initial signed distance along the heading, metres
+    float gradient_width = 600.0F;
+    float gradient_blend = 0.75F;
     friend bool operator==(const CloudSettings&, const CloudSettings&) = default;
 };
 
@@ -61,7 +66,10 @@ inline bool valid_weather(const WeatherSettings& weather) noexcept {
         within(c.base_height, -10000, 20000) && within(c.thickness, 10, 10000) &&
         within(c.wind_direction, 0, 360) && within(c.wind_speed, 0, 200) &&
         within(c.shadow_strength, 0, 1) && within(c.variation_chance, 0, 1) &&
-        within(c.variation_amount, 0, 1) && within(weather.transition_seconds, 0, 86400);
+        within(c.variation_amount, 0, 1) && within(c.gradient_strength, 0, 1) &&
+        within(c.gradient_heading, 0, 360) && within(c.gradient_offset, -1000000, 1000000) &&
+        within(c.gradient_width, 1, 100000) && within(c.gradient_blend, 0, 1) &&
+        within(weather.transition_seconds, 0, 86400);
 }
 
 class WeatherSystem {
@@ -77,6 +85,9 @@ public:
     [[nodiscard]] double rain_clock() const noexcept { return rain_clock_; }
     [[nodiscard]] double offset_x() const noexcept { return offset_x_; }
     [[nodiscard]] double offset_z() const noexcept { return offset_z_; }
+    // The noise tiles repeat, while a cloud front continues past each tile boundary.
+    [[nodiscard]] double wrapped_travel_x() const noexcept { return travel_x_ - offset_x_; }
+    [[nodiscard]] double wrapped_travel_z() const noexcept { return travel_z_ - offset_z_; }
 
     void reset(const WeatherSettings& settings) noexcept {
         if (!valid_weather(settings)) return;
@@ -86,7 +97,7 @@ public:
         rain_ = start_rain_ = settings.rain;
         wetness_ = rainfall();
         rain_x_ = rain_z_ = rain_fall_ = rain_clock_ = 0;
-        remaining_ = offset_x_ = offset_z_ = 0;
+        remaining_ = travel_x_ = travel_z_ = offset_x_ = offset_z_ = 0;
     }
 
     void set(const WeatherSettings& settings) noexcept {
@@ -135,6 +146,12 @@ public:
                 current_.shadow_strength = std::lerp(start_.shadow_strength, end.shadow_strength, u);
                 current_.variation_chance = std::lerp(start_.variation_chance, end.variation_chance, u);
                 current_.variation_amount = std::lerp(start_.variation_amount, end.variation_amount, u);
+                current_.gradient_strength = std::lerp(start_.gradient_strength, end.gradient_strength, u);
+                current_.gradient_heading = std::fmod(start_.gradient_heading + 360.0F +
+                    std::remainder(end.gradient_heading - start_.gradient_heading, 360.0F) * u, 360.0F);
+                current_.gradient_offset = std::lerp(start_.gradient_offset, end.gradient_offset, u);
+                current_.gradient_width = std::lerp(start_.gradient_width, end.gradient_width, u);
+                current_.gradient_blend = std::lerp(start_.gradient_blend, end.gradient_blend, u);
             }
         }
         const double angle = current_.wind_direction * (std::numbers::pi / 180.0);
@@ -156,8 +173,10 @@ public:
         // 1024 weather cells of 1024 m. Both the regional warp and the cell hash
         // repeat at this displacement, so wind can wrap without changing the sky.
         constexpr double weather_period = 1048576.0;
-        offset_x_ = std::remainder(offset_x_ + std::cos(angle) * distance, weather_period);
-        offset_z_ = std::remainder(offset_z_ + std::sin(angle) * distance, weather_period);
+        travel_x_ += std::cos(angle) * distance;
+        travel_z_ += std::sin(angle) * distance;
+        offset_x_ = std::remainder(travel_x_, weather_period);
+        offset_z_ = std::remainder(travel_z_, weather_period);
     }
 
 private:
@@ -169,5 +188,6 @@ private:
     CloudSettings start_{}, current_{};
     double remaining_ = 0;
     double offset_x_ = 0, offset_z_ = 0;
+    double travel_x_ = 0, travel_z_ = 0;
 };
 } // namespace vcr

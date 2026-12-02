@@ -50,6 +50,7 @@ enum class McpCommandType : std::uint8_t {
     input_mouse_button,
     input_release_all,
     editor_get_state,
+    editor_weather_preview,
     editor_set_selection,
     editor_list_nodes,
     editor_get_node,

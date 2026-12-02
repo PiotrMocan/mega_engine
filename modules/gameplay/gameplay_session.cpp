@@ -1923,6 +1923,9 @@ void GameplaySession::stop(
         if (renderer_bridge->clear_skinned_poses != nullptr) {
             renderer_bridge->clear_skinned_poses(renderer_bridge->context);
         }
+        if (renderer_bridge->clear_particle_bursts != nullptr) {
+            renderer_bridge->clear_particle_bursts(renderer_bridge->context);
+        }
         if (renderer_bridge->submit_overlay_vertices != nullptr) {
             renderer_bridge->submit_overlay_vertices(renderer_bridge->context, {});
         }

@@ -137,6 +137,12 @@ namespace vcr {
         .notify_camera_cut = +[](void* const ctx) noexcept {
             static_cast<Renderer*>(ctx)->notify_camera_cut();
         },
+        .emit_particle_burst = +[](void* ctx, const ParticleLayer& layer, const glm::mat4& world) noexcept {
+            return static_cast<Renderer*>(ctx)->emit_particle_burst(layer, world);
+        },
+        .clear_particle_bursts = +[](void* ctx) noexcept {
+            static_cast<Renderer*>(ctx)->clear_particle_bursts();
+        },
     };
 #else
     (void)renderer;

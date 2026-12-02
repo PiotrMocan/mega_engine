@@ -6,6 +6,7 @@
 #include "lighting_settings.hpp"
 #include "lod_transition.hpp"
 #include "ocean_settings.hpp"
+#include "particle_effect.hpp"
 #include "pbr_material.hpp"
 #include "punctual_light.hpp"
 #include "scene_components.hpp"
@@ -80,16 +81,6 @@ struct SceneTransform {
 
 enum class ObjectAntiAliasing : std::uint8_t { asset, off, coverage };
 
-enum class DecalPattern : std::uint8_t { impact, footprint, dirt, puddle };
-struct VfxSettings {
-    int particles = 96;
-    float lifetime = 2.0F;
-    float speed = 1.2F;
-    float radius = 0.08F;
-    DecalPattern pattern = DecalPattern::impact;
-    bool cpu_simulation = false;
-    friend bool operator==(const VfxSettings&, const VfxSettings&) = default;
-};
 inline constexpr std::size_t max_scene_effects = 256;
 struct SceneEffect {
     glm::mat4 transform{1.0F};
@@ -129,6 +120,7 @@ struct SceneHierarchyRow {
 };
 
 struct SceneNodeRecord {
+    friend bool operator==(const SceneNodeRecord&, const SceneNodeRecord&) = default;
     SceneNodeId id{};
     SceneUuid uuid{};
     SceneNode value{};
@@ -495,6 +487,9 @@ public:
         SceneHierarchyScope scope = SceneHierarchyScope::expanded) const;
     void build_node_records(
         std::vector<SceneNodeRecord>& output) const;
+    // Returns false when the claim is larger than the caller's bounded working set.
+    [[nodiscard]] bool build_node_records(std::vector<SceneNodeRecord>& output,
+        SceneNodeId root, bool descendants, std::size_t limit) const;
     void build_world_nodes(
         std::vector<SceneWorldNode>& output,
         std::vector<std::uint32_t>& ancestor_scratch) const;

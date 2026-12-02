@@ -46,6 +46,7 @@
 #include "cooked_model_asset.hpp"
 #include "cooked_texture_asset.hpp"
 #include "game_overlay.hpp"
+#include "particle_bursts.hpp"
 #include "scene_document.hpp"
 #include "skeletal_animation.hpp"
 struct ImDrawData;
@@ -442,6 +443,10 @@ public:
         const std::filesystem::path& asset_root,
         std::string& error);
     [[nodiscard]] bool set_runtime_transform(SceneNodeId id, TransformRows transform) noexcept;
+    [[nodiscard]] bool emit_particle_burst(const ParticleLayer& layer, const glm::mat4& world) noexcept {
+        return authored_scene_enabled_ && fog_supported_ && mode_ == RunMode::scene && particle_bursts_.emit(layer, world);
+    }
+    void clear_particle_bursts() noexcept { particle_bursts_.clear(); }
     void set_visibility_settings(VisibilitySettings settings) noexcept;
     [[nodiscard]] const VisibilitySettings &visibility_settings() const noexcept {
         return visibility_settings_;
@@ -864,7 +869,9 @@ private:
     DeviceObject<VkPipeline> cloud_density_bake_{}, cloud_shadow_bake_{};
     bool cloud_cache_layout_ready_ = false;
     glm::vec2 cloud_tile_origin_{};
-    std::array<glm::vec4, 2> baked_cloud_shape_{};
+    std::array<glm::vec4, 3> baked_cloud_shape_{};
+    glm::vec4 gi_last_cloud_gradient_{};
+    float gi_last_gradient_blend_ = 0;
     glm::vec4 baked_shadow_layer_{}, baked_shadow_sun_{};
     bool cloud_shadow_valid_ = false;
     void record_cloud_cache(VkCommandBuffer command, FrameContext& frame);
@@ -1301,6 +1308,8 @@ private:
         glm::mat4 projector_from_world{1.F};
     };
     std::vector<RenderEffect> scene_effects_{};
+    ParticleBursts particle_bursts_{};
+    [[nodiscard]] bool has_scene_effects() const noexcept { return !scene_effects_.empty() || !particle_bursts_.empty(); }
     double particle_time_seconds_ = 0;
     DeviceObject<VkPipelineLayout> effect_layout_{};
     DeviceObject<VkPipeline> particle_pipeline_{}, cpu_particle_pipeline_{}, decal_pipeline_{};

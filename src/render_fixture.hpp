@@ -17,6 +17,7 @@ enum class RenderFixture : std::uint8_t {
     light_swarm,
     aa_wires,
     motion_bars,
+    particle_gallery,
 };
 
 enum class LightSwarmLayout : std::uint8_t { separated, overlap };
@@ -33,6 +34,7 @@ enum class LightSwarmLayout : std::uint8_t { separated, overlap };
     case RenderFixture::light_swarm: return "light-swarm";
     case RenderFixture::aa_wires: return "aa-wires";
     case RenderFixture::motion_bars: return "motion-bars";
+    case RenderFixture::particle_gallery: return "particle-gallery";
     }
     return "unknown";
 }
@@ -49,6 +51,7 @@ enum class LightSwarmLayout : std::uint8_t { separated, overlap };
     if (value == "light-swarm") return RenderFixture::light_swarm;
     if (value == "aa-wires") return RenderFixture::aa_wires;
     if (value == "motion-bars") return RenderFixture::motion_bars;
+    if (value == "particle-gallery") return RenderFixture::particle_gallery;
     return std::nullopt;
 }
 

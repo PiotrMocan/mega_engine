@@ -1,13 +1,40 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-#include "vfx_common.glsl"
+#include "particle_common.glsl"
 layout(set = 0, binding = 18) uniform sampler2D sceneDepth;
 layout(location = 0) in vec2 uv;
-layout(location = 1) in float opacity;
+layout(location = 1) flat in vec2 life;
 layout(location = 0) out vec4 color;
 void main() {
     float surface = texelFetch(sceneDepth, ivec2(gl_FragCoord.xy), 0).r;
     if (gl_FragCoord.z < surface) discard;
-    float falloff = max(0.0, 1.0 - dot(uv, uv));
-    color = vec4(fx.color.rgb, fx.color.a * opacity * falloff * falloff);
+    float t = life.x;
+    vec4 tint = fx.startColor * mix(vec4(1), fx.endTint, t);
+    float coverage;
+    uint shape = particleShape();
+    if (shape == RIBBON) {
+        float core = exp2(-16.0 * uv.x * uv.x);
+        coverage = (1.0 - uv.x * uv.x) * (0.35 + 0.65 * core);
+        tint.rgb = mix(tint.rgb, vec3(max(tint.r, max(tint.g, tint.b))), core * 0.8);
+        coverage *= (0.35 + 0.65 * (1.0 - t)) * (0.8 + 0.2 * cos(t * 24.0));
+        if (singleShot()) coverage *= 1.0 - smoothstep(0.65, 1.0, t);
+    } else {
+        vec2 p = uv;
+        float angle = life.y * 6.283185 + t * 2.0;
+        if (shape == FLAME) {
+            // Screen Y increases downwards. Taper and bend the tongue towards its tip.
+            p.x = (p.x + sin(p.y * 3.0 + angle) * 0.15) * (1.0 - 0.4 * p.y);
+        }
+        float falloff = max(0.0, 1.0 - dot(p, p));
+        coverage = falloff * falloff;
+        if (shape == CLOUD) {
+            vec2 q = mat2(cos(angle), sin(angle), -sin(angle), cos(angle)) * p;
+            float lobes = sin(q.x * 7.0 + sin(q.y * 5.0)) * sin(q.y * 6.0 + angle);
+            coverage = smoothstep(0.0, 0.65, falloff + 0.17 * lobes) * falloff;
+            tint.rgb *= 0.85 + 0.15 * lobes;
+        }
+        coverage *= smoothstep(0.0, 0.1, t) * (1.0 - smoothstep(0.35, 1.0, t));
+    }
+    float alpha = tint.a * coverage;
+    color = vec4(tint.rgb * alpha, additive() ? 0.0 : alpha);
 }
