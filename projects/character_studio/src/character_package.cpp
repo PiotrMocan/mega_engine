@@ -3037,59 +3037,6 @@ void emit_template_part_subset(
     }
 }
 
-[[nodiscard]] bool is_region_covered_by_wardrobe(
-    const CharacterWardrobeSpec& w,
-    const TemplateRegion reg) noexcept {
-    const bool has_top = (w.top_style != TopGarmentStyle::none);
-    const bool long_sleeves =
-        w.top_style == TopGarmentStyle::jacket ||
-        w.top_style == TopGarmentStyle::trench_coat ||
-        w.top_style == TopGarmentStyle::hoodie;
-    const bool long_top_pelvis =
-        w.top_style == TopGarmentStyle::trench_coat ||
-        w.top_style == TopGarmentStyle::tunic;
-    const bool has_bottom = (w.bottom_style != BottomGarmentStyle::none);
-    const bool full_legs =
-        w.bottom_style == BottomGarmentStyle::trousers ||
-        w.bottom_style == BottomGarmentStyle::cargo_pants ||
-        w.bottom_style == BottomGarmentStyle::tactical_greaves;
-    const bool tall_boots =
-        w.footwear_style == FootwearStyle::combat_boots ||
-        w.footwear_style == FootwearStyle::greave_boots;
-
-    switch (reg) {
-    case TemplateRegion::torso_upper:
-        return has_top;
-    case TemplateRegion::torso_lower:
-        return has_top &&
-            w.bottom_style != BottomGarmentStyle::skirt &&
-            (has_bottom || w.top_style == TopGarmentStyle::trench_coat);
-    case TemplateRegion::pelvis:
-        return has_bottom || long_top_pelvis;
-    case TemplateRegion::upper_arm:
-        return long_sleeves;
-    case TemplateRegion::forearm:
-        return long_sleeves;
-    case TemplateRegion::hand:
-        return w.has_gloves;
-    case TemplateRegion::thigh_upper:
-        return has_bottom && w.bottom_style != BottomGarmentStyle::skirt;
-    case TemplateRegion::thigh_lower:
-        return full_legs;
-    case TemplateRegion::shin:
-        return full_legs || tall_boots;
-    case TemplateRegion::ankle_boot:
-    case TemplateRegion::foot:
-        return w.footwear_style != FootwearStyle::barefoot;
-    case TemplateRegion::none:
-    case TemplateRegion::head:
-    case TemplateRegion::neck:
-    case TemplateRegion::inner_mouth:
-        return false;
-    }
-    return false;
-}
-
 namespace {
 
 void recompute_vertex_normals_range(
@@ -3221,17 +3168,6 @@ void recompute_vertex_normals_range(
         std::clamp(0.5F + uz * polar * 0.60F, 0.04F, 0.96F));
 }
 
-struct ClipVert {
-    glm::vec3 base_p{0.0F};
-    glm::vec3 nrm{0.0F, 1.0F, 0.0F};
-    float orig_u{0.0F};
-    float orig_v{0.0F};
-    CookedSkinVertex skin{};
-    std::uint8_t region{0U};
-    std::uint8_t flags{0U};
-    std::uint8_t cut_mask{0U};
-};
-
 [[nodiscard]] CookedSkinVertex lerp_skin_vertex(
     const CookedSkinVertex& a,
     const CookedSkinVertex& b,
@@ -3299,177 +3235,6 @@ struct ClipVert {
         out.weights[k] = entries[k].weight * inv;
     }
     return out;
-}
-
-template <typename TriAllowFn, typename PlaneEvalFn, typename OffsetFn, typename UvFn>
-void emit_clipped_template_part(
-    MeshBuilder& mb,
-    const TemplatePart& part,
-    const std::span<const glm::vec3> positions,
-    const std::span<const glm::vec3> normals,
-    const std::span<const CookedSkinVertex> skin_weights,
-    const float rim_depth,
-    const CharacterPaintTarget target,
-    const TriAllowFn& tri_allow_fn,
-    const std::size_t plane_count,
-    const PlaneEvalFn& plane_eval_fn,
-    const OffsetFn& offset_fn,
-    const UvFn& uv_fn) {
-    if (part.corners.empty() || part.indices.size() < 3U) {
-        return;
-    }
-
-    const auto make_clip_vert = [&](const TemplateCorner& c) noexcept -> ClipVert {
-        ClipVert cv{};
-        cv.base_p = positions[c.vid];
-        cv.nrm = normals[c.vid];
-        cv.orig_u = c.u;
-        cv.orig_v = c.v;
-        cv.skin = skin_weights[c.vid];
-        cv.region = c.region;
-        cv.flags = c.flags;
-        cv.cut_mask = 0U;
-        return cv;
-    };
-
-    const auto interp_clip_vert = [&](
-        const ClipVert& a,
-        const ClipVert& b,
-        const float sa,
-        const float sb,
-        const std::size_t plane_idx) noexcept -> ClipVert {
-        const float denom = sa - sb;
-        const float t = (std::abs(denom) > 1.0e-7F) ? std::clamp(sa / denom, 0.0F, 1.0F) : 0.5F;
-        ClipVert out{};
-        out.base_p = glm::mix(a.base_p, b.base_p, t);
-        const glm::vec3 mn = glm::mix(a.nrm, b.nrm, t);
-        const float mlen = glm::length(mn);
-        out.nrm = (mlen > 1.0e-6F) ? (mn / mlen) : a.nrm;
-        out.orig_u = glm::mix(a.orig_u, b.orig_u, t);
-        out.orig_v = glm::mix(a.orig_v, b.orig_v, t);
-        out.skin = lerp_skin_vertex(a.skin, b.skin, t);
-        out.region = (t < 0.5F) ? a.region : b.region;
-        out.flags = (t < 0.5F) ? a.flags : b.flags;
-        out.cut_mask = static_cast<std::uint8_t>((a.cut_mask & b.cut_mask) | (1U << plane_idx));
-        return out;
-    };
-
-    for (std::size_t i = 0U; i + 2U < part.indices.size(); i += 3U) {
-        const std::uint32_t i0 = part.indices[i + 0U];
-        const std::uint32_t i1 = part.indices[i + 1U];
-        const std::uint32_t i2 = part.indices[i + 2U];
-        if (i0 >= part.corners.size() || i1 >= part.corners.size() || i2 >= part.corners.size()) {
-            continue;
-        }
-        const TemplateCorner& c0 = part.corners[i0];
-        const TemplateCorner& c1 = part.corners[i1];
-        const TemplateCorner& c2 = part.corners[i2];
-        if (!tri_allow_fn(c0, c1, c2)) {
-            continue;
-        }
-
-        std::array<ClipVert, 8U> buf_a{};
-        std::array<ClipVert, 8U> buf_b{};
-        buf_a[0] = make_clip_vert(c0);
-        buf_a[1] = make_clip_vert(c1);
-        buf_a[2] = make_clip_vert(c2);
-        std::size_t poly_n = 3U;
-
-        for (std::size_t p = 0U; p < plane_count && poly_n >= 3U; ++p) {
-            std::array<float, 8U> dists{};
-            for (std::size_t k = 0U; k < poly_n; ++k) {
-                dists[k] = plane_eval_fn(p, buf_a[k]);
-                if (dists[k] >= 0.0F && dists[k] <= 1.0e-5F) {
-                    buf_a[k].cut_mask = static_cast<std::uint8_t>(buf_a[k].cut_mask | (1U << p));
-                }
-            }
-            std::size_t out_n = 0U;
-            for (std::size_t k = 0U; k < poly_n; ++k) {
-                const std::size_t kn = (k + 1U) % poly_n;
-                const float sa = dists[k];
-                const float sb = dists[kn];
-                const bool in_a = (sa >= 0.0F);
-                const bool in_b = (sb >= 0.0F);
-                if (in_a) {
-                    if (out_n < buf_b.size()) {
-                        buf_b[out_n++] = buf_a[k];
-                    }
-                    if (!in_b && out_n < buf_b.size()) {
-                        buf_b[out_n++] = interp_clip_vert(buf_a[k], buf_a[kn], sa, sb, p);
-                    }
-                } else if (in_b) {
-                    if (out_n < buf_b.size()) {
-                        buf_b[out_n++] = interp_clip_vert(buf_a[k], buf_a[kn], sa, sb, p);
-                    }
-                }
-            }
-            poly_n = out_n;
-            for (std::size_t k = 0U; k < poly_n; ++k) {
-                buf_a[k] = buf_b[k];
-            }
-        }
-
-        if (poly_n < 3U) {
-            continue;
-        }
-
-        std::array<std::uint32_t, 8U> out_vis{};
-        std::array<glm::vec3, 8U> out_pos{};
-        std::array<glm::vec2, 8U> out_uv{};
-        for (std::size_t k = 0U; k < poly_n; ++k) {
-            float min_d = (plane_count > 0U) ? 1.0e6F : 0.0F;
-            for (std::size_t p = 0U; p < plane_count; ++p) {
-                min_d = (std::min)(min_d, (std::max)(0.0F, plane_eval_fn(p, buf_a[k])));
-            }
-            out_pos[k] = offset_fn(buf_a[k], min_d);
-            out_uv[k] = uv_fn(buf_a[k], out_pos[k]);
-            mb.add_triangle_vertex(out_pos[k], buf_a[k].nrm, out_uv[k], buf_a[k].skin, target, out_vis[k]);
-        }
-
-        for (std::size_t k = 1U; k + 1U < poly_n; ++k) {
-            const glm::vec3 cr = glm::cross(
-                out_pos[k] - out_pos[0], out_pos[k + 1U] - out_pos[0]);
-            if (glm::length(cr) <= 1.0e-9F) {
-                continue;
-            }
-            mb.indices.push_back(out_vis[0]);
-            mb.indices.push_back(out_vis[k]);
-            mb.indices.push_back(out_vis[k + 1U]);
-        }
-
-        if (rim_depth > 1.0e-5F) {
-            for (std::size_t k = 0U; k < poly_n; ++k) {
-                const std::size_t kn = (k + 1U) % poly_n;
-                if ((buf_a[k].cut_mask & buf_a[kn].cut_mask) == 0U) {
-                    continue;
-                }
-                const glm::vec3& pa = out_pos[k];
-                const glm::vec3& pb = out_pos[kn];
-                if (glm::length(pb - pa) <= 1.0e-5F) {
-                    continue;
-                }
-                const glm::vec3 pa_in = pa - buf_a[k].nrm * rim_depth;
-                const glm::vec3 pb_in = pb - buf_a[kn].nrm * rim_depth;
-                const glm::vec3 raw_wn = glm::cross(pa_in - pa, pb_in - pa);
-                const float wlen = glm::length(raw_wn);
-                const glm::vec3 wn = (wlen > 1.0e-7F) ? (raw_wn / wlen) : -buf_a[k].nrm;
-                std::uint32_t r0 = 0U;
-                std::uint32_t r1 = 0U;
-                std::uint32_t r2 = 0U;
-                std::uint32_t r3 = 0U;
-                mb.add_triangle_vertex(pa, wn, out_uv[k], buf_a[k].skin, target, r0);
-                mb.add_triangle_vertex(pa_in, wn, out_uv[k], buf_a[k].skin, target, r1);
-                mb.add_triangle_vertex(pb_in, wn, out_uv[kn], buf_a[kn].skin, target, r2);
-                mb.add_triangle_vertex(pb, wn, out_uv[kn], buf_a[kn].skin, target, r3);
-                mb.indices.push_back(r0);
-                mb.indices.push_back(r1);
-                mb.indices.push_back(r2);
-                mb.indices.push_back(r0);
-                mb.indices.push_back(r2);
-                mb.indices.push_back(r3);
-            }
-        }
-    }
 }
 
 [[nodiscard]] std::uint8_t sample_skin_detail_alpha_nearest(
@@ -4070,10 +3835,7 @@ CharacterMeshBuildResult build_character_mesh(const CharacterPackage& input_pkg)
             tpl->parts[part_body], eval.positions);
         const std::vector<glm::vec3> eyes_normals = compute_part_welded_normals(
             tpl->parts[part_eyes], eval.positions);
-        const std::vector<glm::vec3> tights_normals = compute_part_welded_normals(
-            tpl->parts[part_tights], eval.positions);
-        const std::vector<glm::vec3> skirt_normals = compute_part_welded_normals(
-            tpl->parts[part_skirt], eval.positions);
+        const auto wardrobe_out = build_character_wardrobe_meshes({pkg, eval.positions});
 
         // ---- Submesh 0: Anatomical Human Skin & Inner Mouth ----
         {
@@ -4090,52 +3852,6 @@ CharacterMeshBuildResult build_character_mesh(const CharacterPackage& input_pkg)
                 "skin", CharacterPaintTarget::skin, sanitize_pbr_material(skin_mat));
 
             const TemplatePart& body_part = tpl->parts[part_body];
-            std::vector<std::uint8_t> ring1_uncovered(
-                tpl->vertex_count, pkg.wardrobe.occlude_covered_body ? 0U : 1U);
-            if (pkg.wardrobe.occlude_covered_body) {
-                std::vector<std::uint8_t> touches_uncovered(tpl->vertex_count, 0U);
-                const float neck_y_ref = bones[5].model_pos.y;
-                const float chest_y_ref = bones[4].model_pos.y;
-                const float head_z_ref = bones[6].model_pos.z;
-                for (const TemplateCorner& c : body_part.corners) {
-                    const auto reg = static_cast<TemplateRegion>(c.region);
-                    bool uncovered = !is_region_covered_by_wardrobe(pkg.wardrobe, reg);
-                    if (!uncovered && reg == TemplateRegion::torso_upper) {
-                        const glm::vec3& vp = eval.positions[c.vid];
-                        const bool collar_ring = vp.y >= neck_y_ref - 0.065F * h;
-                        const bool front_vneck_chest =
-                            vp.y >= chest_y_ref - 0.015F * h &&
-                            std::abs(vp.x) <= 0.105F * h &&
-                            vp.z >= head_z_ref + 0.010F * h;
-                        if (collar_ring || front_vneck_chest) {
-                            uncovered = true;
-                        }
-                    }
-                    if (uncovered) {
-                        touches_uncovered[c.vid] = 1U;
-                    }
-                }
-                // Keep a conservative 2-ring border of skin vertices adjacent to exposed regions
-                // so V-neck collars, short sleeves, shorts, and boot cuffs have zero floating gaps.
-                ring1_uncovered = touches_uncovered;
-                for (int ring = 0; ring < 2; ++ring) {
-                    std::vector<std::uint8_t> next_ring = ring1_uncovered;
-                    for (std::size_t i = 0U; i + 2U < body_part.indices.size(); i += 3U) {
-                        const std::uint16_t v0 = body_part.corners[body_part.indices[i + 0U]].vid;
-                        const std::uint16_t v1 = body_part.corners[body_part.indices[i + 1U]].vid;
-                        const std::uint16_t v2 = body_part.corners[body_part.indices[i + 2U]].vid;
-                        if (ring1_uncovered[v0] != 0U ||
-                            ring1_uncovered[v1] != 0U ||
-                            ring1_uncovered[v2] != 0U) {
-                            next_ring[v0] = 1U;
-                            next_ring[v1] = 1U;
-                            next_ring[v2] = 1U;
-                        }
-                    }
-                    ring1_uncovered = std::move(next_ring);
-                }
-            }
-
             const bool portrait = pkg.body.detail_tier == CharacterDetailTier::high;
             const std::uint32_t skin_v_start = static_cast<std::uint32_t>(mb.vertices.size());
             const std::uint32_t skin_i_start = static_cast<std::uint32_t>(mb.indices.size());
@@ -4151,9 +3867,9 @@ CharacterMeshBuildResult build_character_mesh(const CharacterPackage& input_pkg)
                 result.head_skin_patches,
                 [&](const TemplateCorner& c0, const TemplateCorner& c1, const TemplateCorner& c2) noexcept {
                     if (portrait && static_cast<TemplateRegion>(c0.region) == TemplateRegion::inner_mouth) return false;
-                    return ring1_uncovered[c0.vid] != 0U ||
-                           ring1_uncovered[c1.vid] != 0U ||
-                           ring1_uncovered[c2.vid] != 0U;
+                    return !wardrobe_out.covered_body[c0.vid] ||
+                           !wardrobe_out.covered_body[c1.vid] ||
+                           !wardrobe_out.covered_body[c2.vid];
                 });
 
             if (portrait) {
@@ -4313,26 +4029,6 @@ CharacterMeshBuildResult build_character_mesh(const CharacterPackage& input_pkg)
 
         // ---- Submeshes 2 & 3: Modular 3D Tailored Wardrobe (Primary & Secondary) ----
         {
-            CharacterWardrobeBuildInputs wardrobe_in{};
-            wardrobe_in.package = &pkg;
-            wardrobe_in.positions = eval.positions;
-            wardrobe_in.body_normals = skin_normals;
-            wardrobe_in.tights_normals = tights_normals;
-            wardrobe_in.skirt_normals = skirt_normals;
-            wardrobe_in.skin_weights = tpl->skin_weights;
-            for (std::size_t b = 0U; b < character_total_bone_count; ++b) {
-                wardrobe_in.bone_positions[b] = bones[b].model_pos;
-            }
-            wardrobe_in.body_part = WardrobeTemplatePartView{
-                tpl->parts[part_body].corners, tpl->parts[part_body].indices};
-            wardrobe_in.tights_part = WardrobeTemplatePartView{
-                tpl->parts[part_tights].corners, tpl->parts[part_tights].indices};
-            wardrobe_in.skirt_part = WardrobeTemplatePartView{
-                tpl->parts[part_skirt].corners, tpl->parts[part_skirt].indices};
-
-            const CharacterWardrobeMeshOutputs wardrobe_out =
-                build_character_wardrobe_meshes(wardrobe_in);
-
             const auto append_wardrobe_slot = [&](
                 const char* slot_name,
                 const CharacterPaintTarget target,
@@ -4342,6 +4038,7 @@ CharacterMeshBuildResult build_character_mesh(const CharacterPackage& input_pkg)
                 }
                 auto sub = begin_submesh(
                     slot_name, target, sanitize_pbr_material(slot.material));
+                sub.garment_patches = slot.patches;
                 const auto v_base = static_cast<std::uint32_t>(mb.vertices.size());
                 const std::size_t n = slot.vertices.size();
 
@@ -5180,105 +4877,6 @@ std::vector<BakedPbrTextureSet> bake_character_textures(
                                     roughness = glm::mix(roughness, 0.78F, beard_shadow);
                                     ao = glm::mix(ao, 0.68F, bw_shaped * 0.45F);
                                 }
-                            }
-                        }
-                    }
-                } else {
-                    const bool is_underwear_primary =
-                        (sub.paint_target == CharacterPaintTarget::outfit_primary &&
-                         pkg.wardrobe.studio_underwear &&
-                         pkg.wardrobe.top_style == TopGarmentStyle::none);
-                    const bool is_underwear_secondary =
-                        (sub.paint_target == CharacterPaintTarget::outfit_secondary &&
-                         pkg.wardrobe.studio_underwear &&
-                         pkg.wardrobe.bottom_style == BottomGarmentStyle::none &&
-                         v < 0.695F);
-                    if (is_underwear_primary || is_underwear_secondary) {
-                        const glm::vec3 cloth_lin(0.020F, 0.022F, 0.026F);
-                        const glm::vec3 trim_lin(0.036F, 0.039F, 0.045F);
-                        const float fgrain_c = value_noise_2d(u * 48.0F, v * 48.0F, 137U) - 0.5F;
-                        const float fgrain_f = value_noise_2d(u * 130.0F, v * 130.0F, 139U) - 0.5F;
-                        const float rib = 0.965F + 0.035F * std::sin(v * 260.0F);
-                        const float waistband_trim = is_underwear_secondary
-                            ? std::clamp(1.0F - std::abs(v - 0.075F) / 0.038F, 0.0F, 1.0F)
-                            : std::clamp(1.0F - std::abs(v - 0.585F) / 0.038F, 0.0F, 1.0F);
-                        col = glm::mix(cloth_lin, trim_lin, waistband_trim) *
-                            (rib + (fgrain_c * 0.65F + fgrain_f * 0.35F) * 0.12F);
-                        metallic = 0.0F;
-                        roughness = 0.94F;
-                        ao = 1.0F;
-                        nrm = glm::normalize(glm::vec3(fgrain_f * 0.06F, std::cos(v * 260.0F) * 0.05F, 1.0F));
-                    } else {
-                        const glm::vec3 c_main = (sub.paint_target == CharacterPaintTarget::outfit_primary)
-                            ? pkg.wardrobe.primary_color
-                            : pkg.wardrobe.secondary_color;
-                        const glm::vec3 main_lin(
-                            srgb_to_linear_channel(c_main.r),
-                            srgb_to_linear_channel(c_main.g),
-                            srgb_to_linear_channel(c_main.b));
-                        const glm::vec3 acc_lin(
-                            srgb_to_linear_channel(pkg.wardrobe.accent_color.r),
-                            srgb_to_linear_channel(pkg.wardrobe.accent_color.g),
-                            srgb_to_linear_channel(pkg.wardrobe.accent_color.b));
-                        const glm::vec3 boot_lin(
-                            srgb_to_linear_channel(pkg.wardrobe.footwear_color.r),
-                            srgb_to_linear_channel(pkg.wardrobe.footwear_color.g),
-                            srgb_to_linear_channel(pkg.wardrobe.footwear_color.b));
-
-                        // Smooth anti-aliased multi-scale cloth/leather micro-grain (no Nyquist moire rings)
-                        const float grain_coarse = value_noise_2d(u * 42.0F, v * 42.0F, 29U) - 0.5F;
-                        const float grain_fine = value_noise_2d(u * 112.0F, v * 112.0F, 53U) - 0.5F;
-                        const float grain = grain_coarse * 0.65F + grain_fine * 0.35F;
-                        const float nx_g = value_noise_2d((u + 0.004F) * 84.0F, v * 84.0F, 61U) -
-                                           value_noise_2d((u - 0.004F) * 84.0F, v * 84.0F, 61U);
-                        const float ny_g = value_noise_2d(u * 84.0F, (v + 0.004F) * 84.0F, 67U) -
-                                           value_noise_2d(u * 84.0F, (v - 0.004F) * 84.0F, 67U);
-
-                        if (sub.paint_target == CharacterPaintTarget::outfit_secondary && v >= 0.80F) {
-                            // Footwear zone (0.80..0.935 upper leather, 0.935..1.0 sole tread)
-                            if (v >= 0.935F) {
-                                col = boot_lin * 0.38F;
-                                metallic = 0.02F;
-                                roughness = 0.88F;
-                            } else {
-                                col = boot_lin * (0.95F + 0.07F * grain);
-                                metallic = 0.04F;
-                                roughness = 0.50F;
-                                nrm = glm::normalize(glm::vec3(nx_g * 0.08F, ny_g * 0.08F, 1.0F));
-                            }
-                        } else if (sub.paint_target == CharacterPaintTarget::outfit_secondary &&
-                                   v >= 0.730F && v < 0.794F) {
-                            // Waist belt band + metallic buckle on exact front center (u >= 0.462)
-                            if (u >= 0.462F) {
-                                col = acc_lin;
-                                metallic = 0.88F;
-                                roughness = 0.28F;
-                            } else {
-                                col = boot_lin * (0.80F + 0.06F * grain);
-                                metallic = 0.05F;
-                                roughness = 0.50F;
-                            }
-                        } else if (sub.paint_target == CharacterPaintTarget::outfit_secondary &&
-                                   v >= 0.700F && v < 0.725F && pkg.wardrobe.has_gloves) {
-                            // Gloves share dark leather trim blend with secondary garment
-                            col = glm::mix(boot_lin, main_lin, 0.30F) * (0.96F + 0.05F * grain);
-                            metallic = 0.05F;
-                            roughness = 0.52F;
-                        } else {
-                            col = main_lin * (0.97F + 0.06F * grain);
-                            nrm = glm::normalize(glm::vec3(nx_g * 0.10F, ny_g * 0.10F, 1.0F));
-                            // Subtle tonal center placket seam inside torso panel (avoids shoulder seam v < 0.10)
-                            if (sub.paint_target == CharacterPaintTarget::outfit_primary &&
-                                v >= 0.12F && v <= 0.64F && std::abs(u - 0.50F) < 0.005F) {
-                                col = main_lin * 0.84F;
-                            }
-                        }
-
-                        if (pkg.wardrobe.wear_and_tear > 0.02F) {
-                            const float grit = value_noise_2d(u * 18.0F, v * 18.0F, 77U);
-                            if (grit > 1.0F - pkg.wardrobe.wear_and_tear * 0.35F) {
-                                col *= 0.84F;
-                                roughness = (std::min)(0.95F, roughness + 0.14F);
                             }
                         }
                     }
@@ -7550,6 +7148,16 @@ static bool cook_character_package(
          }},
         {"coordinate_space", "rigged_root_space"},
     };
+    if (std::ranges::any_of(mesh.submeshes, [](const auto& sub) { return !sub.garment_patches.empty(); })) {
+        const auto dir = executable_directory();
+        const auto credits = dir ? read_template_extension(*dir / "character_studio" / "LICENSES" /
+            "WARDROBE_MODELS.txt") : std::vector<std::uint8_t>{};
+        if (credits.empty()) {
+            error = "Missing Character Studio wardrobe credits";
+            return false;
+        }
+        model_json["wardrobe_attribution"] = std::string(credits.begin(),credits.end());
+    }
     if (pkg.body.detail_tier == CharacterDetailTier::high) {
         model_json["attribution"] = "Facial form, relief and portrait mapping adapted from Infinite, 3D Head Scan by Lee Perry-Smith, "
             "https://www.triplegangers.com/ (CC BY 3.0, https://creativecommons.org/licenses/by/3.0/).";

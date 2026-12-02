@@ -2454,7 +2454,9 @@ bool test_production_wardrobe_geometry_materials_and_uv_isolation() {
             pkg.wardrobe.studio_underwear = c.underwear;
 
             const auto mesh = vcr::build_character_mesh(pkg);
-            if (gender == vcr::CharacterGender::female && c.top == vcr::TopGarmentStyle::trench_coat) {
+            if (gender == vcr::CharacterGender::female &&
+                (c.top == vcr::TopGarmentStyle::trench_coat || c.top == vcr::TopGarmentStyle::hoodie ||
+                 c.top == vcr::TopGarmentStyle::jacket || c.top == vcr::TopGarmentStyle::tunic)) {
                 // Probe both rear armholes and the upper sleeve in the template bind pose.
                 for (const float sign : {-1.0F, 1.0F}) {
                     const auto back = vcr::raycast_character_mesh(
@@ -2464,7 +2466,7 @@ bool test_production_wardrobe_geometry_materials_and_uv_isolation() {
                     VCR_EXPECT(back.hit && back.target == vcr::CharacterPaintTarget::outfit_primary &&
                                side.hit && side.target == vcr::CharacterPaintTarget::outfit_primary &&
                                back.position.z < 0.0F && sign * side.position.x > 0.10F,
-                               "Trench sleeves must cover both shoulders");
+                               std::string(vcr::to_token(c.top)) + " sleeves must cover both shoulders");
                 }
             }
             if (!verify_wardrobe_mesh_integrity(
@@ -2474,7 +2476,26 @@ bool test_production_wardrobe_geometry_materials_and_uv_isolation() {
         }
     }
 
-    // 4. Glove fix regression: body_part-derived gloves (>= 1500 vertices) preserving distal
+    // Adding an accessory must preserve paint coordinates on the existing garment.
+    {
+        auto pkg = vcr::make_default_character_package("atlas", "Wardrobe Atlas");
+        pkg.wardrobe.bottom_style = vcr::BottomGarmentStyle::trousers;
+        const auto before = vcr::build_character_mesh(pkg);
+        pkg.wardrobe.has_gloves = true;
+        const auto after = vcr::build_character_mesh(pkg);
+        const auto* trousers = find_submesh_by_name(before,"outfit_secondary");
+        const auto* layered = find_submesh_by_name(after,"outfit_secondary");
+        VCR_EXPECT(trousers && layered && layered->index_count > trousers->index_count,
+                   "Imported gloves must add geometry to the outfit");
+        for (unsigned i = 0; i < trousers->index_count; ++i) {
+            const auto& a = before.vertices[before.indices[trousers->first_index+i]];
+            const auto& b = after.vertices[after.indices[layered->first_index+i]];
+            VCR_EXPECT(a.texcoord == b.texcoord && a.position == b.position,
+                       "Toggling gloves must preserve jeans geometry and paint UVs");
+        }
+    }
+
+    // 4. Glove fix regression: imported gloves (>= 1500 vertices) preserving distal
     //    fingertip reach (NO hand amputation!).
     for (const vcr::CharacterGender gender :
          {vcr::CharacterGender::female, vcr::CharacterGender::male}) {
@@ -2558,7 +2579,7 @@ bool test_production_wardrobe_geometry_materials_and_uv_isolation() {
         const glm::vec3 middle_r = skeleton_bind_model_pos(gloved_mesh.skeleton, 21U);
 
         VCR_EXPECT(glove_vertex_count >= 1500U,
-                   g_label + ": Gloves must contain >= 1500 body_part-derived vertices (got " +
+                   g_label + ": Gloves must contain >= 1500 authored mesh vertices (got " +
                    std::to_string(glove_vertex_count) + ")");
         VCR_EXPECT(dorsal_count > 0U && palm_count > 0U && knuckle_count > 0U,
                    g_label + ": Gloves must partition into dorsal, palm, and knuckle zones");
@@ -2703,7 +2724,8 @@ bool test_production_wardrobe_geometry_materials_and_uv_isolation() {
         std::vector<float> steel_metals;
         double steel_metal_sum = 0.0;
         for (std::size_t px = 0U; px < steel_cov.size(); ++px) {
-            if (!steel_cov[px].covered) {
+            if (!steel_cov[px].covered || steel_cov[px].zone !=
+                static_cast<std::uint8_t>(vcr::GarmentZoneId::armor_plate)) {
                 continue;
             }
             const float m = static_cast<float>(steel_bt->metallic_roughness_rgba[px * 4U + 2U]) / 255.0F;
@@ -2725,7 +2747,8 @@ bool test_production_wardrobe_geometry_materials_and_uv_isolation() {
                    std::to_string(steel_median_m) + ")");
 
         for (const vcr::OutfitMaterialPreset cloth_preset :
-             {vcr::OutfitMaterialPreset::cloth_linen, vcr::OutfitMaterialPreset::denim}) {
+             {vcr::OutfitMaterialPreset::cloth_linen, vcr::OutfitMaterialPreset::denim,
+              vcr::OutfitMaterialPreset::tactical_weave}) {
             vcr::CharacterPackage cloth_pkg = vcr::make_default_character_package(
                 "pbr_cloth", "PBR Cloth");
             cloth_pkg.wardrobe.top_style = vcr::TopGarmentStyle::hoodie;
@@ -2739,14 +2762,24 @@ bool test_production_wardrobe_geometry_materials_and_uv_isolation() {
                        "Missing outfit_primary submesh or texture for dielectric fabric");
             const auto cloth_cov = rasterize_submesh_coverage(cloth_mesh, *cloth_sub, bake_res);
             std::vector<float> cloth_metals;
+            std::size_t matte_panel_texels = 0U;
+            std::size_t panel_texels = 0U;
             for (std::size_t px = 0U; px < cloth_cov.size(); ++px) {
                 if (!cloth_cov[px].covered) {
                     continue;
                 }
                 cloth_metals.push_back(
                     static_cast<float>(cloth_bt->metallic_roughness_rgba[px * 4U + 2U]) / 255.0F);
+                const auto zone = static_cast<vcr::GarmentZoneId>(cloth_cov[px].zone);
+                if (zone == vcr::GarmentZoneId::torso_main || zone == vcr::GarmentZoneId::sleeve_main) {
+                    ++panel_texels;
+                    if (cloth_bt->metallic_roughness_rgba[px * 4U + 1U] >= 204U) ++matte_panel_texels;
+                }
             }
             VCR_EXPECT(!cloth_metals.empty(), "Dielectric fabric must cover UV pixels");
+            VCR_EXPECT(panel_texels > 0U && matte_panel_texels >= panel_texels * 0.95,
+                       std::string(vcr::to_token(cloth_preset)) +
+                       " unpainted torso and sleeves must have broad, matte highlights");
             const std::size_t mid = cloth_metals.size() / 2U;
             std::nth_element(
                 cloth_metals.begin(),

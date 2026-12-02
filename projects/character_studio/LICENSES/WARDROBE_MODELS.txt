@@ -1,0 +1,50 @@
+Character Studio clothing models
+
+The clothing meshes, UV layouts and material maps were adapted from the MakeHuman Community library. The Studio import triangulates the original surfaces, separates outfit components, fits them to the Studio body, transfers skin weights and repacks material maps for dyeing.
+
+Creative Commons Attribution assets
+
+Elvaerwyn — Elvs Hooded Sweat Jacket1 (catalog 1450, Shirts02), Creative Commons Attribution as specified by the MakeHuman pack.
+https://static.makehumancommunity.org/assets/assetpacks/shirts02.html
+https://creativecommons.org/licenses/by/2.5/se/
+
+Elvaerwyn — Elvs Male Trench Coat1 (catalog 1815), CC BY 4.0.
+https://www.makehumancommunity.org/node/1815
+https://creativecommons.org/licenses/by/4.0/
+
+punkduck — male classic jeans (belt) (catalog 1656), CC BY 4.0. The strap and buckle are separate pieces.
+https://www.makehumancommunity.org/node/1656
+https://creativecommons.org/licenses/by/4.0/
+
+punkduck — comfortable sneakers (catalog 438), CC BY 3.0.
+https://www.makehumancommunity.org/node/438
+https://creativecommons.org/licenses/by/3.0/
+
+WojackOWL — Boxer Briefs, Casual Underwear Collection (catalog 3461), Creative Commons Attribution as specified by the MakeHuman repository.
+https://www.makehumancommunity.org/node/3461
+https://static.makehumancommunity.org/assets/assetpacks/faq.html
+https://creativecommons.org/licenses/by/2.5/se/
+
+Creative Commons Zero assets
+https://creativecommons.org/publicdomain/zero/1.0/
+
+MakeHuman system assets (Data Collection AB, Joel Palmius, Jonas Hauquier) — male_casualsuit05, separated into jacket and jeans.
+https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html
+
+Rehman Polanski — Viking Tunic and Viking Boots. MatCreator — MC-SciFi-Armor Jupiter7 (chest, shoulders and leg panels) and Guardian (boots), with the matching MC-BodySuit-2021 underlayer. Donitz — Monk Robe Hood.
+https://static.makehumancommunity.org/assets/assetpacks/suits02.html
+
+Cortu Johnstone — Cargo Pants and Jeans Shorts.
+https://static.makehumancommunity.org/assets/assetpacks/pants01.html
+
+toigo / MRT — Tiered Skirt, Short Gloves and Basic Tucked T-Shirt.
+https://static.makehumancommunity.org/assets/assetpacks/skirts01.html
+https://static.makehumancommunity.org/assets/assetpacks/gloves01.html
+https://static.makehumancommunity.org/assets/assetpacks/shirts01.html
+
+wolgade — Female Top 01 and Female Panties 01.
+https://static.makehumancommunity.org/assets/assetpacks/underwear01.html
+
+culturalibre — Hero Cape 1 (catalog 2128), Male Boots (original by Roachburn).
+https://www.makehumancommunity.org/node/2128
+https://static.makehumancommunity.org/assets/assetpacks/shoes01.html

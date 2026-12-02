@@ -364,6 +364,18 @@ struct CharacterPackage {
     std::string extra_dialogue_json{"{}"};
 };
 
+enum class WardrobeModel : std::uint8_t {
+    tunic, jacket, coat, cuirass, hoodie, jeans, cargo, leg_armor, skirt, shorts,
+    boots, combat_boots, greave_boots, sneakers, bra, briefs, boxers, hood, cape,
+    belt, buckle, gloves, pauldrons, undershirt, leggings, armor_liner, count
+};
+
+struct WardrobeModelPatch {
+    WardrobeModel model{};
+    glm::vec2 origin{};
+    glm::vec2 size{1.0F};
+};
+
 struct CharacterSubmeshBuild {
     std::string name{};
     CharacterPaintTarget paint_target = CharacterPaintTarget::skin;
@@ -371,6 +383,7 @@ struct CharacterSubmeshBuild {
     std::uint32_t index_count = 0U;
     std::uint32_t material_index = 0U;
     PbrMaterial material{};
+    std::vector<WardrobeModelPatch> garment_patches{};
 };
 
 // Correspondence between a template face and its rendered, sculptable skin.

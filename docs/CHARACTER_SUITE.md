@@ -40,6 +40,8 @@ With `3D brush on skin` enabled, `Skin Radius (m)` sets the dab size on the refe
 
 Clothing, hair, existing UV strokes and the explicit UV skin mode use `UV Radius` and `Mirror U`. These brushes paint the material texture, including repeated or neighboring UV islands within the dab.
 
+**Wardrobe & Paint** loads authored meshes for tops, bottoms, shoes, underwear and accessories. Fit follows the selected body proportions. Linen, denim and tactical weave use matte presets. The wardrobe library is in `projects/character_studio/assets/character_templates/wardrobe`. Source credits ship with the Studio and in each cooked clothed model. Existing outfit selections load automatically. Previously saved UV paint can land in a different place on the new meshes. Use **Cook & Verify** to publish a character with the new wardrobe.
+
 During a drag, gold dots follow the edited surface while the studio bakes the mesh and textures in the background. Long gestures update the model as bakes finish. Releasing the button submits any remaining edits. Save and Cook use the current brush strokes even while the viewport is catching up. MCP reports this in `get_character_summary.preview_render.pending`, with bake failures in `preview_render.error`.
 
 ### Base model and detail tier

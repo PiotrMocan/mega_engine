@@ -69,25 +69,20 @@ struct WardrobeTemplateCorner {
     float v = 0.0F;
 };
 
-struct WardrobeTemplatePartView {
-    std::span<const WardrobeTemplateCorner> corners{};
-    std::span<const std::uint32_t> indices{};
+struct CharacterWardrobeBuildInputs {
+    const CharacterPackage& package;
+    std::span<const glm::vec3> positions;
 };
 
-struct CharacterWardrobeBuildInputs {
-    const CharacterPackage* package = nullptr;
-    std::span<const glm::vec3> positions{};
-    std::span<const glm::vec3> body_normals{};
-    std::span<const glm::vec3> tights_normals{};
-    std::span<const glm::vec3> skirt_normals{};
-    std::span<const CookedSkinVertex> skin_weights{};
-    std::array<glm::vec3, character_total_bone_count> bone_positions{};
-    WardrobeTemplatePartView body_part{};
-    WardrobeTemplatePartView tights_part{};
-    WardrobeTemplatePartView skirt_part{};
+struct WardrobeModelTexture {
+    std::uint32_t size{};
+    std::span<const std::array<std::uint8_t, 4>> pixels;
 };
+
+[[nodiscard]] WardrobeModelTexture wardrobe_model_texture(WardrobeModel id);
 
 struct WardrobeSlotMesh {
+    std::vector<WardrobeModelPatch> patches{};
     std::vector<CookedModelVertex> vertices{};
     std::vector<CookedSkinVertex> skin_vertices{};
     std::vector<std::uint32_t> indices{};
@@ -98,6 +93,7 @@ struct WardrobeSlotMesh {
 };
 
 struct CharacterWardrobeMeshOutputs {
+    std::vector<std::uint8_t> covered_body{};
     WardrobeSlotMesh primary{};
     WardrobeSlotMesh secondary{};
 };
