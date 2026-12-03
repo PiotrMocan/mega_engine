@@ -527,7 +527,7 @@ enum class BotanicalSpecies : std::uint8_t {
             ? BotanicalSpecies::date_palm
             : BotanicalSpecies::coconut_palm;
     case VegetationArchetype::grass_tuft:
-        if (contains_ascii_ci(slug, "reed") || contains_ascii_ci(slug, "cattail") ||
+        if (contains_ascii_ci(slug, "reed") || contains_ascii_ci(slug, "cattail") || slug == "meadow_rush_tile" ||
             contains_ascii_ci(slug, "sedge") || contains_ascii_ci(slug, "wetland")) {
             return BotanicalSpecies::wetland_reed;
         }
@@ -4013,7 +4013,8 @@ void build_grass_tuft_lod(
 
     if (species == BotanicalSpecies::wetland_reed) {
         // Dense sedge/reed ribbon tussock + upright 3D culm stalks & Typha cattail seed-head ovoids
-        const std::uint32_t blades = std::max(4U, static_cast<std::uint32_t>(std::lround(static_cast<float>(max_blades) * mode_mul * lod_mul)));
+        const auto minimum_blades = recipe.grass_tile.enabled && lod >= 4U ? 2U : 4U;
+        const std::uint32_t blades = std::max(minimum_blades, static_cast<std::uint32_t>(std::lround(static_cast<float>(max_blades) * mode_mul * lod_mul)));
         for (std::uint32_t i = 0U; i < blades; ++i) {
             const float r = recipe.canopy_radius_meters * 0.45F * std::sqrt(rng.next_01());
             const float az = static_cast<float>(i) * 2.3999632F + rng.range(-0.30F, 0.30F);
@@ -4108,14 +4109,92 @@ void build_grass_tuft_lod(
     }
 }
 
+float grass_tile_width(const VegetationRecipe& recipe) noexcept {
+    return recipe.archetype == VegetationArchetype::grass_patch_gpu
+        ? gpu_grass_tile_width : 4.0F * recipe.canopy_radius_meters;
+}
+
+float grass_tile_density(const GrassTileSettings& tile, const glm::vec2 uv) noexcept {
+    const glm::vec2 from_border = glm::min(uv, 1.0F - uv);
+    const glm::vec2 from_center = glm::abs(uv - 0.5F) * (2.0F / (1.0F - tile.overlap));
+    // Fold the profile around the seam so both contributors sample the same density.
+    const glm::vec2 folded = 1.0F - glm::abs(1.0F - from_center);
+    const float radius = std::max(folded.x, folded.y);
+    const float t = tile.transition_softness > 0.0F
+        ? glm::smoothstep(0.5F - 0.5F * tile.transition_softness,
+                          0.5F + 0.5F * tile.transition_softness, radius)
+        : (radius >= 0.5F ? 1.0F : 0.0F);
+    float weight = std::lerp(tile.center_density, tile.edge_density, t);
+    if (tile.overlap > 0.0F) {
+        // Adjacent smoothstep ramps sum to one, including four-way corners.
+        weight *= glm::smoothstep(0.0F, tile.overlap, from_border.x) *
+                  glm::smoothstep(0.0F, tile.overlap, from_border.y);
+    }
+    return weight;
+}
+
+std::vector<std::uint32_t> grass_tile_roots(const VegetationRecipe& recipe) {
+    std::vector<std::uint32_t> roots;
+    if (grass_tile_pitch(recipe) == 0.0F) return roots;
+    const auto budget = recipe.archetype == VegetationArchetype::grass_patch_gpu
+        ? recipe.grass_blade_count : recipe.grass_tile.tufts_per_tile;
+    const auto start = gpu_grass_hash_u32(recipe.seed);
+    roots.reserve(budget);
+    // A prefix of the R2 sequence covers the whole square, including at coarse LODs.
+    for (std::uint32_t i = 0; i < budget; ++i) {
+        const auto id = (start + i) % max_gpu_grass_blades_per_patch;
+        const float weight = grass_tile_density(recipe.grass_tile, gpu_grass_root_uv(id));
+        if (gpu_grass_hash_unit(id ^ recipe.seed ^ 0xa521b319U) < weight)
+            roots.push_back(id);
+    }
+    // Very sparse positive profiles still need one renderable plant at every LOD.
+    if (roots.empty() && std::max(recipe.grass_tile.center_density, recipe.grass_tile.edge_density) > 0.0F) {
+        float highest = 0.0F;
+        std::uint32_t best = 0;
+        for (std::uint32_t i = 0; i < max_gpu_grass_blades_per_patch; ++i) {
+            const auto id = (start + i) % max_gpu_grass_blades_per_patch;
+            const float density = grass_tile_density(recipe.grass_tile, gpu_grass_root_uv(id));
+            if (density > highest) { highest = density; best = id; }
+        }
+        if (highest > 0.0F) roots.push_back(best);
+    }
+    return roots;
+}
+
+void build_tiled_tuft_lod(const VegetationRecipe& recipe, std::uint32_t lod,
+                          std::span<const std::uint32_t> roots, MeshAccumulator& bark,
+                          std::vector<FoliageClusterSpec>& foliage) {
+    VegetationRecipe plant = recipe;
+    for (const auto id : roots) {
+        const glm::vec2 xz = (gpu_grass_root_uv(id) - 0.5F) * grass_tile_width(recipe);
+        const glm::vec3 offset{xz.x, 0.0F, xz.y};
+        plant.seed = gpu_grass_hash_u32(recipe.seed ^ id);
+        for (std::size_t i = 0; i < plant.paint_strokes.size(); ++i)
+            plant.paint_strokes[i].local_center = recipe.paint_strokes[i].local_center - offset;
+        const auto first_vertex = bark.vertices.size();
+        const auto first_cluster = foliage.size();
+        build_grass_tuft_lod(plant, lod, bark, foliage);
+        for (auto& vertex : std::span(bark.vertices).subspan(first_vertex)) {
+            vertex.position[0] += offset.x;
+            vertex.position[2] += offset.z;
+        }
+        for (auto& cluster : std::span(foliage).subspan(first_cluster)) {
+            cluster.center += offset;
+            cluster.lobe_center += offset;
+        }
+    }
+}
+
 void build_gpu_grass_patch_lod(
     const VegetationRecipe& recipe,
+    const std::span<const std::uint32_t> tile_roots,
     const std::uint32_t lod,
     MeshAccumulator& out_mesh,
     glm::vec3& out_avg_tint_srgb,
     std::vector<glm::vec3>& out_centers,
     std::vector<float>& out_radii) {
-    const std::uint32_t max_blades = std::clamp(recipe.grass_blade_count, 16U, max_gpu_grass_blades_per_patch);
+    const bool tiled = !tile_roots.empty();
+    const auto max_blades = tiled ? static_cast<std::uint32_t>(tile_roots.size()) : recipe.grass_blade_count;
     const float mode_mul = (recipe.foliage_mode == VegetationFoliageMode::bare)
         ? 0.22F
         : ((recipe.foliage_mode == VegetationFoliageMode::sparse) ? 0.52F : 1.0F);
@@ -4137,27 +4216,21 @@ void build_gpu_grass_patch_lod(
 
     constexpr std::size_t kTussockCount = 6U;
     std::array<glm::vec2, kTussockCount> tussock_centers{};
-    for (std::size_t k = 0U; k < kTussockCount; ++k) {
+    for (std::size_t k = 0U; !tiled && k < kTussockCount; ++k) {
         const float ang = static_cast<float>(k) * 2.3999632F + static_cast<float>(recipe.seed % 31U) * 0.21F;
         const float dist = 0.18F + 0.42F * hash2d_01(static_cast<std::int32_t>(k), 7, recipe.seed);
         tussock_centers[k] = glm::vec2(std::cos(ang) * dist, std::sin(ang) * dist);
     }
 
     std::vector<ScoredBlade> scored;
-    scored.reserve(max_gpu_grass_blades_per_patch);
-    for (std::uint32_t b = 0U; b < max_gpu_grass_blades_per_patch; ++b) {
+    const auto candidate_count = tiled ? max_blades : max_gpu_grass_blades_per_patch;
+    scored.reserve(tiled ? std::min(active_blades, max_blades) : candidate_count);
+    for (std::uint32_t i = 0U; i < candidate_count; ++i) {
+        const auto b = tiled ? tile_roots[i] : i;
         const GpuGrassBladeSample base = evaluate_gpu_grass_blade(b, 0.5F, 0.0F, 0.0F);
         const GpuGrassBladeSample mid = evaluate_gpu_grass_blade(b, 0.5F, 0.55F, 0.0F);
         const glm::vec2 xz(base.position.x, base.position.z);
         const float rad_dist = glm::length(xz);
-        // Circular feathering past r=0.55 plus natural tussock clumping
-        const float disk_t = std::clamp((rad_dist - 0.55F) / (1.15F - 0.55F), 0.0F, 1.0F);
-        const float disk_weight = 1.0F - (disk_t * disk_t * (3.0F - 2.0F * disk_t));
-        float tussock_w = 0.0F;
-        for (const glm::vec2 tc : tussock_centers) {
-            const float d2 = glm::dot(xz - tc, xz - tc);
-            tussock_w = std::max(tussock_w, std::exp(-d2 * 14.0F));
-        }
         const float rnd = hash2d_01(static_cast<std::int32_t>(b), 19, recipe.seed);
         const EvaluatedClusterAppearance app = evaluate_cluster_appearance(
             recipe,
@@ -4169,13 +4242,24 @@ void build_gpu_grass_patch_lod(
         if (app.pruned) {
             continue;
         }
-        const float natural_score = disk_weight * (0.45F + 0.55F * tussock_w) + rnd * 0.42F;
+        float natural_score = 0.0F;
+        if (!tiled) {
+            const float disk_t = std::clamp((rad_dist - 0.55F) / (1.15F - 0.55F), 0.0F, 1.0F);
+            const float disk_weight = 1.0F - (disk_t * disk_t * (3.0F - 2.0F * disk_t));
+            float tussock_w = 0.0F;
+            for (const glm::vec2 tc : tussock_centers) {
+                const float d2 = glm::dot(xz - tc, xz - tc);
+                tussock_w = std::max(tussock_w, std::exp(-d2 * 14.0F));
+            }
+            natural_score = disk_weight * (0.45F + 0.55F * tussock_w) + rnd * 0.42F;
+        }
         scored.push_back(ScoredBlade{
             .blade_index = b,
             .score = natural_score,
             .mid_pos = mid.position,
             .app = app,
         });
+        if (tiled && scored.size() == active_blades) break;
     }
 
     const std::size_t emit_target = std::min<std::size_t>(active_blades, scored.size());
@@ -4247,8 +4331,8 @@ void build_gpu_grass_patch_lod(
         }
     }
     if (scored.empty()) {
-        for (std::uint32_t b = 0U; b < 8U; ++b) {
-            append_blade(b);
+        for (std::uint32_t b = 0U; b < std::min(8U, candidate_count); ++b) {
+            append_blade(tiled ? tile_roots[b] : b);
         }
         out_avg_tint_srgb = recipe.leaf_dry_srgb;
     } else {
@@ -4360,12 +4444,18 @@ void build_gpu_grass_patch_lod(
     return {};
 }
 
+Json grass_wind_json(const GrassWindSettings& wind) {
+    return {{"direction_degrees", wind.direction_degrees}, {"wavelength_m", wind.wavelength},
+            {"speed_mps", wind.speed}, {"bend_m", wind.bend}, {"sheen", wind.sheen}};
+}
+
 [[nodiscard]] Json build_material_json(const CookedModelMaterial& mat) {
     Json root = Json::object();
     root["schema"] = "vcr.asset";
     root["version"] = 1U;
     root["kind"] = "material";
     root["name"] = mat.name;
+    if (mat.grass_wind.enabled) root["grass_wind"] = grass_wind_json(mat.grass_wind);
 
     Json pbr = Json::object();
     pbr["base_color"] = Json::array({
@@ -4464,6 +4554,7 @@ void build_gpu_grass_patch_lod(
     const CookedModelAsset& model,
     const bool include_lods_and_collision,
     const std::string_view lod0_relative_dir,
+    const float tile_pitch,
     const std::array<float, model_lod_count>& lod_errors,
     std::filesystem::path& out_model_file,
     std::filesystem::path& out_mesh_file,
@@ -4487,6 +4578,7 @@ void build_gpu_grass_patch_lod(
     asset_json["kind"] = "model";
     asset_json["name"] = std::string(stem);
     asset_json["mesh"] = mesh_filename;
+    if (tile_pitch > 0.0F) asset_json["grass_tile_pitch"] = tile_pitch;
     asset_json["geometry"] = Json{
         {"vertex_count", model.vertices.size()},
         {"index_count", model.indices.size()},
@@ -4579,6 +4671,8 @@ void build_gpu_grass_patch_lod(
         r.height_meters = 0.55F;
         r.canopy_radius_meters = 1.65F;
         r.grass_blade_count = 768U;
+        r.grass_tile.enabled = true;
+        r.grass_wind.enabled = true;
         r.leaf_base_srgb = {0.14F, 0.34F, 0.10F};
         r.leaf_tip_srgb = {0.36F, 0.64F, 0.19F};
         r.foliage_gloss = 0.22F;
@@ -4593,6 +4687,8 @@ void build_gpu_grass_patch_lod(
         r.height_meters = 0.62F;
         r.canopy_radius_meters = 1.65F;
         r.grass_blade_count = 512U;
+        r.grass_tile.enabled = true;
+        r.grass_wind.enabled = true;
         r.leaf_base_srgb = {0.40F, 0.36F, 0.15F};
         r.leaf_tip_srgb = {0.68F, 0.56F, 0.24F};
         r.dryness_amount = 0.55F;
@@ -4631,7 +4727,17 @@ void build_gpu_grass_patch_lod(
         r.atlas_resolution = 1024U;
         r.bark_resolution = 512U;
         r.collision_kind = VegetationCollisionKind::none;
-        push("wetland_reed_clump", "Wetland Reed Clump", "Tuft", std::move(r));
+        push("wetland_reed_clump", "Wetland Reed Clump", "Tuft", r);
+        r.grass_tile.enabled = true;
+        r.grass_wind.enabled = true;
+        r.height_meters = 0.50F;
+        r.canopy_radius_meters = 0.36F;
+        r.grass_blade_count = 20U;
+        r.cluster_scale = 0.65F;
+        r.dryness_amount = 0.09F;
+        r.atlas_resolution = 512U;
+        r.bark_resolution = 256U;
+        push("meadow_rush_tile", "Meadow Rush (Mesh Tile)", "Grass", std::move(r));
     }
     {
         VegetationRecipe r{};
@@ -5113,6 +5219,18 @@ VegetationRecipe sanitize_vegetation_recipe(VegetationRecipe recipe) {
     recipe.frond_arch = clamp_finite(recipe.frond_arch, 0.05F, 1.2F, 0.55F);
     recipe.dry_skirt_ratio = clamp_finite(recipe.dry_skirt_ratio, 0.0F, 0.65F, 0.18F);
     recipe.grass_blade_count = std::clamp(recipe.grass_blade_count, 16U, max_gpu_grass_blades_per_patch);
+    auto& tile = recipe.grass_tile;
+    tile.center_density = clamp_finite(tile.center_density, 0.0F, 1.0F, 1.0F);
+    tile.edge_density = clamp_finite(tile.edge_density, 0.0F, 1.0F, 1.0F);
+    tile.transition_softness = clamp_finite(tile.transition_softness, 0.0F, 1.0F, 0.65F);
+    tile.overlap = clamp_finite(tile.overlap, 0.0F, 0.45F, 0.15F);
+    tile.tufts_per_tile = std::clamp(tile.tufts_per_tile, 1U, 64U);
+    auto& wind = recipe.grass_wind;
+    wind.direction_degrees = clamp_finite(wind.direction_degrees, -180.F, 180.F, 32.F);
+    wind.wavelength = clamp_finite(wind.wavelength, 0.5F, 32.F, 4.F);
+    wind.speed = clamp_finite(wind.speed, 0.F, 8.F, 1.4F);
+    wind.bend = clamp_finite(wind.bend, 0.F, 0.5F, 0.20F);
+    wind.sheen = clamp_finite(wind.sheen, 0.F, 1.F, 0.65F);
 
     recipe.foliage_style = std::min(recipe.foliage_style, 13U);
     recipe.foliage_density = clamp_finite(recipe.foliage_density, 0.2F, 2.0F, 1.0F);
@@ -5173,6 +5291,12 @@ VegetationRecipe sanitize_vegetation_recipe(VegetationRecipe recipe) {
     return recipe;
 }
 
+float grass_tile_pitch(const VegetationRecipe& recipe) noexcept {
+    if (!recipe.grass_tile.enabled || (recipe.archetype != VegetationArchetype::grass_patch_gpu &&
+        recipe.archetype != VegetationArchetype::grass_tuft)) return 0.0F;
+    return grass_tile_width(recipe) * (1.0F - recipe.grass_tile.overlap);
+}
+
 const std::vector<VegetationPresetInfo>& vegetation_presets() {
     static const std::vector<VegetationPresetInfo> kCatalog = create_preset_catalog();
     return kCatalog;
@@ -5199,6 +5323,14 @@ nlohmann::json serialize_vegetation_recipe_json(const VegetationRecipe& raw_reci
     root["display_name"] = r.display_name;
     root["archetype"] = std::string(to_token(r.archetype));
     root["seed"] = r.seed;
+    if (r.archetype == VegetationArchetype::grass_patch_gpu || r.archetype == VegetationArchetype::grass_tuft) {
+        const auto& tile = r.grass_tile;
+        root["grass_tile"] = {{"enabled", tile.enabled}, {"center_density", tile.center_density},
+            {"edge_density", tile.edge_density}, {"transition_softness", tile.transition_softness},
+            {"overlap", tile.overlap}, {"tufts_per_tile", tile.tufts_per_tile}};
+        root["grass_wind"] = grass_wind_json(r.grass_wind);
+        root["grass_wind"]["enabled"] = r.grass_wind.enabled;
+    }
 
     root["growth"] = Json{
         {"height_meters", r.height_meters},
@@ -5338,6 +5470,26 @@ bool deserialize_vegetation_recipe_json(
         }
     };
 
+    if (const auto it = root.find("grass_wind"); it != root.end() && it->is_object()) {
+        auto& wind = r.grass_wind;
+        if (const auto enabled = it->find("enabled"); enabled != it->end() && enabled->is_boolean())
+            wind.enabled = enabled->get<bool>();
+        read_f(*it, "direction_degrees", wind.direction_degrees);
+        read_f(*it, "wavelength_m", wind.wavelength);
+        read_f(*it, "speed_mps", wind.speed);
+        read_f(*it, "bend_m", wind.bend);
+        read_f(*it, "sheen", wind.sheen);
+    }
+    if (const auto it = root.find("grass_tile"); it != root.end() && it->is_object()) {
+        auto& tile = r.grass_tile;
+        if (const auto enabled = it->find("enabled"); enabled != it->end() && enabled->is_boolean())
+            tile.enabled = enabled->get<bool>();
+        read_f(*it, "center_density", tile.center_density);
+        read_f(*it, "edge_density", tile.edge_density);
+        read_f(*it, "transition_softness", tile.transition_softness);
+        read_f(*it, "overlap", tile.overlap);
+        read_u(*it, "tufts_per_tile", tile.tufts_per_tile);
+    }
     if (const auto g_it = root.find("growth"); g_it != root.end() && g_it->is_object()) {
         read_f(*g_it, "height_meters", r.height_meters);
         read_f(*g_it, "canopy_radius_meters", r.canopy_radius_meters);
@@ -5448,6 +5600,11 @@ bool generate_vegetation_asset(
     const VegetationRecipe recipe = sanitize_vegetation_recipe(raw_recipe);
     out_asset = GeneratedVegetationAsset{};
     out_asset.recipe = recipe;
+    const auto tile_roots = grass_tile_roots(recipe);
+    if (grass_tile_pitch(recipe) > 0.0F && tile_roots.empty()) {
+        error = "Set center or edge density above zero to generate a grass tile.";
+        return false;
+    }
 
     if (recipe.archetype == VegetationArchetype::grass_patch_gpu) {
         glm::vec3 avg_tint_srgb = recipe.leaf_base_srgb;
@@ -5456,6 +5613,7 @@ bool generate_vegetation_asset(
             glm::vec3 lod_tint{};
             build_gpu_grass_patch_lod(
                 recipe,
+                tile_roots,
                 lod,
                 mesh,
                 lod_tint,
@@ -5525,7 +5683,10 @@ bool generate_vegetation_asset(
                 build_bush_lod(recipe, lod, bark_meshes[lod], cluster_sink);
                 break;
             case VegetationArchetype::grass_tuft:
-                build_grass_tuft_lod(recipe, lod, bark_meshes[lod], cluster_sink);
+                if (tile_roots.empty())
+                    build_grass_tuft_lod(recipe, lod, bark_meshes[lod], cluster_sink);
+                else
+                    build_tiled_tuft_lod(recipe, lod, tile_roots, bark_meshes[lod], cluster_sink);
                 break;
             case VegetationArchetype::grass_patch_gpu:
                 break;
@@ -5703,7 +5864,14 @@ bool generate_vegetation_asset(
             !VegetationSurfacePicker::bake_sky_visibility(out_asset, error)) return false;
     }
 
-    // Build optimization report
+    if (recipe.grass_wind.enabled && (recipe.archetype == VegetationArchetype::grass_patch_gpu ||
+        recipe.archetype == VegetationArchetype::grass_tuft)) {
+        for (auto& lod : out_asset.lod_models) for (auto& mat : lod.materials) {
+            mat.grass_wind = recipe.grass_wind;
+            mat.coverage |= material_grass_wind_bit;
+        }
+        out_asset.bounds.extent += glm::vec3(recipe.grass_wind.bend, 0.F, recipe.grass_wind.bend);
+    }
     VegetationOptimizationReport& rep = out_asset.report;
     rep.uses_gpu_grass = (recipe.archetype == VegetationArchetype::grass_patch_gpu);
     rep.has_foliage_submesh = out_asset.has_foliage_textures;
@@ -5865,6 +6033,7 @@ static bool write_vegetation_package(
                 asset.lod_models[lod],
                 lod == 0U,
                 rel_dir_generic,
+                grass_tile_pitch(asset.recipe),
                 asset.report.geometric_errors,
                 out_summary.model_files[lod],
                 out_summary.mesh_files[lod],

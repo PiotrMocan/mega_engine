@@ -1438,11 +1438,12 @@ SceneRenderView SceneDocument::build_render_view(
             if (slot.value.kind == SceneNodeKind::model) {
                 append(world_matrix, id, {});
             } else if (const auto& layer = slot.value.vegetation; layer && valid_vegetation_layer(*layer)) {
-                if (layer->candidates > remaining_candidates) {
+                const auto count = vegetation_placement_count(*layer);
+                if (count > remaining_candidates) {
                     vegetation_overflow = true;
                 } else {
-                    remaining_candidates -= layer->candidates;
-                    for (unsigned i = 0; i < layer->candidates && !vegetation_overflow; ++i) {
+                    remaining_candidates -= count;
+                    for (unsigned i = 0; i < count && !vegetation_overflow; ++i) {
                         if (const auto placement = vegetation_placement(*layer, i)) {
                             const auto matrix = world_matrix * *placement;
                             if (finite_matrix(matrix)) append(matrix, {}, id);

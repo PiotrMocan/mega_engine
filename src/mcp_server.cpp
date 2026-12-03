@@ -1251,6 +1251,8 @@ void append_weather_tools(Json& tools) {
                 {"asset_path", Json{{"type", "string"}, {"minLength", 1},
                                      {"maxLength", max_scene_asset_path_bytes}}},
                 {"procedural", Json{{"type", "boolean"}}},
+                {"tile_pitch", Json{{"type", "number"}, {"minimum", 0.05}, {"maximum", 100},
+                    {"description", "Tile spacing in metres. In procedural mode the area determines the count."}}},
                 {"mask_path", Json{{"type", "string"}, {"description", "PNG under project assets. Requires procedural mode."}}},
                 {"name_prefix", Json{{"type", "string"}, {"minLength", 1},
                                      {"maxLength", max_scene_node_name_bytes - 11U}}},
@@ -1264,7 +1266,7 @@ void append_weather_tools(Json& tools) {
                 {"seed", Json{{"type", "integer"}, {"minimum", 0},
                                {"maximum", std::numeric_limits<std::uint32_t>::max()}}},
             },
-            Json::array({"asset_path", "count", "seed", "width", "depth"})),
+            Json::array({"asset_path", "seed", "width", "depth"})),
         false, false, false));
     tools.push_back(tool_definition(
         "editor.scene.set_animator", "Set scene node animator",
@@ -4868,7 +4870,7 @@ void append_weather_tools(Json& tools) {
     if (name == "editor.landscape.scatter_model") {
         if (!only_keys(arguments, {
                 "asset_path", "name_prefix", "parent", "center", "width",
-                "depth", "minimum_scale", "maximum_scale", "count", "seed", "procedural", "mask_path"}) ||
+                "depth", "minimum_scale", "maximum_scale", "count", "seed", "procedural", "mask_path", "tile_pitch"}) ||
             !parse_optional_parent(arguments, command, false, error)) {
             if (error.empty()) error = "scatter arguments are invalid";
             return false;
@@ -4880,6 +4882,11 @@ void append_weather_tools(Json& tools) {
             if (*enabled) command.node_kind = SceneNodeKind::vegetation_layer;
         }
         const bool procedural = command.node_kind == SceneNodeKind::vegetation_layer;
+        if (arguments.contains("tile_pitch")) {
+            const auto pitch = get_finite_float(arguments, "tile_pitch", 0.05F, 100.0F);
+            if (!procedural || !pitch) { error = "tile_pitch requires procedural mode and 0.05 to 100 metres"; return false; }
+            command.tile_pitch = *pitch;
+        }
         if (arguments.contains("mask_path")) {
             const auto mask = get_string(arguments, "mask_path");
             if (!procedural || !mask || mask->empty() ||
@@ -4888,7 +4895,8 @@ void append_weather_tools(Json& tools) {
                 return false;
             }
         }
-        const auto count = get_u32(arguments, "count", 1U, procedural ? max_vegetation_candidates : 10'000U);
+        const auto count = command.tile_pitch > 0.0F && !arguments.contains("count")
+            ? std::optional{1U} : get_u32(arguments, "count", 1U, procedural ? max_vegetation_candidates : 10'000U);
         const auto seed = get_u32(
             arguments, "seed", 0U, std::numeric_limits<std::uint32_t>::max());
         const auto width = get_finite_float(arguments, "width", 0.001F, 8192.0F);

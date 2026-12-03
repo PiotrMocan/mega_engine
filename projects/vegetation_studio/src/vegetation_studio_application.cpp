@@ -5,6 +5,7 @@
 #include "runtime_assets.hpp"
 #include "runtime_scene.hpp"
 #include "scene_visibility.hpp"
+#include "vegetation_layer.hpp"
 #include "studio_brush_controls.hpp"
 #include "fatal.hpp"
 #include "window_icon_sdl.hpp"
@@ -979,16 +980,7 @@ void VegetationStudioApplication::update_arena_scene_if_dirty() {
         std::max({b.extent.x * 2.0F, b.extent.z * 2.0F, 1.0F});
     const float auto_step = std::max(arena_spacing_, footprint_dim * 1.15F + 0.8F);
 
-    auto push_instance = [&](
-        const glm::vec3 pos,
-        const float yaw_rad,
-        const float scale_mul,
-        const std::string_view asset_rel,
-        const std::uint32_t idx) {
-        glm::mat4 m(1.0F);
-        m = glm::translate(m, pos);
-        m = glm::rotate(m, yaw_rad, glm::vec3(0.0F, 1.0F, 0.0F));
-        m = glm::scale(m, glm::vec3(scale_mul));
+    auto push_transform = [&](const glm::mat4& m, const std::string_view asset_rel, const std::uint32_t idx) {
         arena_models_.push_back(SceneModelInstance{
             .model_row_0 = matrix_row(m, 0),
             .model_row_1 = matrix_row(m, 1),
@@ -996,6 +988,11 @@ void VegetationStudioApplication::update_arena_scene_if_dirty() {
             .asset_path = asset_rel,
             .id = SceneNodeId{idx + 1U, 1U},
         });
+    };
+    auto push_instance = [&](glm::vec3 pos, float yaw, float scale, std::string_view asset_rel, std::uint32_t idx) {
+        auto m = glm::translate(glm::mat4(1.0F), pos);
+        m = glm::rotate(m, yaw, glm::vec3(0.0F, 1.0F, 0.0F));
+        push_transform(glm::scale(m, glm::vec3(scale)), asset_rel, idx);
     };
 
     float half_span = 12.0F;
@@ -1024,6 +1021,18 @@ void VegetationStudioApplication::update_arena_scene_if_dirty() {
         const std::uint32_t grid =
             arena_mode_ == VegArenaMode::grove_100 ? 10U :
             arena_mode_ == VegArenaMode::forest_2500 ? 50U : 100U;
+        const auto& baked_recipe = current_asset().recipe;
+        const float pitch = grass_tile_pitch(baked_recipe);
+        if (pitch > 0.0F) {
+            const float side = static_cast<float>(grid) * pitch;
+            const VegetationLayer layer{.seed = baked_recipe.seed, .width = side, .depth = side, .tile_pitch = pitch};
+            for (unsigned i = 0; i < grid * grid; ++i) {
+                if (const auto transform = vegetation_placement(layer, i))
+                    push_transform(*transform, preview_lod_relative_paths_[0], i);
+            }
+            half_span = side * 0.5F;
+            break;
+        }
         const float spacing =
             arena_mode_ == VegArenaMode::meadow_10000
                 ? std::max(0.75F, footprint_dim * 0.85F)
@@ -1089,6 +1098,7 @@ void VegetationStudioApplication::frame_camera_to_arena() noexcept {
     const float h = std::max(b.extent.y * 2.0F, 0.8F);
     const float w = std::max({b.extent.x * 2.0F, b.extent.z * 2.0F, 0.8F});
     const float step = std::max(arena_spacing_, w * 1.15F + 0.8F);
+    const float pitch = grass_tile_pitch(current_asset().recipe);
 
     switch (arena_mode_) {
     case VegArenaMode::hero_single: {
@@ -1109,21 +1119,21 @@ void VegetationStudioApplication::frame_camera_to_arena() noexcept {
         break;
     }
     case VegArenaMode::grove_100: {
-        const float dist = step * 7.5F + h;
+        const float dist = (pitch > 0.0F ? pitch : step) * 7.5F + h;
         camera_ = make_look_at_camera(
             glm::vec3(dist * 0.65F, std::max(h * 1.8F, dist * 0.42F), dist * 0.82F),
             glm::vec3(0.0F, b.center.y * 0.7F, 0.0F));
         break;
     }
     case VegArenaMode::forest_2500: {
-        const float dist = step * 18.0F + h * 2.0F;
+        const float dist = (pitch > 0.0F ? pitch : step) * 18.0F + h * 2.0F;
         camera_ = make_look_at_camera(
             glm::vec3(dist * 0.55F, std::max(h * 2.4F, dist * 0.38F), dist * 0.85F),
             glm::vec3(0.0F, b.center.y * 0.5F, 0.0F));
         break;
     }
     case VegArenaMode::meadow_10000: {
-        const float eff_step = std::max(0.75F, w * 0.85F);
+        const float eff_step = pitch > 0.0F ? pitch : std::max(0.75F, w * 0.85F);
         const float dist = eff_step * 26.0F + h * 2.0F;
         camera_ = make_look_at_camera(
             glm::vec3(dist * 0.5F, std::max(h * 3.0F, dist * 0.42F), dist * 0.86F),
@@ -1999,6 +2009,7 @@ nlohmann::json VegetationStudioApplication::build_state_json() const {
         {"arena", Json{
             {"mode", arena_mode_token(arena_mode_)},
             {"spacing", arena_spacing_},
+            {"tile_pitch_meters", grass_tile_pitch(current_asset().recipe)},
             {"submitted_instances", arena_models_.size()},
             {"target_instances", arena_target_instance_count(arena_mode_)},
         }},
@@ -2435,6 +2446,45 @@ void VegetationStudioApplication::draw_left_panel() {
         }
     }
 
+    if (recipe_.archetype == VegetationArchetype::grass_patch_gpu || recipe_.archetype == VegetationArchetype::grass_tuft) {
+        ui_kit_.section_header(EditorIcon::terrain, "Grass coverage");
+        auto& tile = recipe_.grass_tile;
+        changed |= ImGui::Checkbox("Seamless grass tile", &tile.enabled);
+        if (tile.enabled) {
+            ImGui::PushItemWidth(std::max(70.0F, ImGui::GetContentRegionAvail().x -
+                ImGui::CalcTextSize("Transition softness").x - ImGui::GetStyle().ItemInnerSpacing.x));
+            changed |= ImGui::SliderFloat("Center density", &tile.center_density, 0.0F, 1.0F, "%.2f");
+            changed |= ImGui::SliderFloat("Edge density", &tile.edge_density, 0.0F, 1.0F, "%.2f");
+            changed |= ImGui::SliderFloat("Transition softness", &tile.transition_softness, 0.0F, 1.0F, "%.2f");
+            changed |= ImGui::SliderFloat("Tile overlap", &tile.overlap, 0.0F, 0.45F, "%.2f");
+            if (recipe_.archetype == VegetationArchetype::grass_tuft) {
+                int tufts = static_cast<int>(tile.tufts_per_tile);
+                if (ImGui::SliderInt("Tufts per tile", &tufts, 1, 64)) {
+                    tile.tufts_per_tile = static_cast<std::uint32_t>(tufts);
+                    changed = true;
+                }
+            }
+            ImGui::PopItemWidth();
+            ImGui::Text("Tile pitch  %.3f m", grass_tile_pitch(recipe_));
+            if (ImGui::Button("Preview 10 x 10 tiles")) {
+                arena_mode_ = VegArenaMode::grove_100;
+                arena_scene_dirty_ = true;
+                frame_camera_to_arena();
+            }
+        }
+        ui_kit_.section_header(EditorIcon::environment, "Wind waves");
+        auto& wind = recipe_.grass_wind;
+        changed |= ImGui::Checkbox("Wind waves", &wind.enabled);
+        if (wind.enabled) {
+            ImGui::PushItemWidth(std::max(70.0F, ImGui::GetContentRegionAvail().x - 112.F));
+            changed |= ImGui::SliderFloat("Direction", &wind.direction_degrees, -180.F, 180.F, "%.0f deg");
+            changed |= ImGui::SliderFloat("Wavelength", &wind.wavelength, 0.5F, 32.F, "%.1f m");
+            changed |= ImGui::SliderFloat("Wave speed", &wind.speed, 0.F, 8.F, "%.2f m/s");
+            changed |= ImGui::SliderFloat("Blade bend", &wind.bend, 0.F, 0.5F, "%.2f m");
+            changed |= ImGui::SliderFloat("Wind sheen", &wind.sheen, 0.F, 1.F, "%.2f");
+            ImGui::PopItemWidth();
+        }
+    }
     ui_kit_.section_header(EditorIcon::material, "Foliage & Seasonality");
     if (recipe_.archetype != VegetationArchetype::grass_patch_gpu) {
         constexpr std::array<const char*, 14U> kFoliageStyleLabels{

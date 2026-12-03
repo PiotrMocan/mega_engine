@@ -318,9 +318,10 @@ using Json = nlohmann::json;
     }
     if (value.vegetation) {
         const auto& layer = *value.vegetation;
-        result["vegetation"] = {{"seed", layer.seed}, {"candidates", layer.candidates}, {"width", layer.width},
+        result["vegetation"] = {{"seed", layer.seed}, {"candidates", vegetation_placement_count(layer)}, {"width", layer.width},
             {"depth", layer.depth}, {"minimum_scale", layer.minimum_scale}, {"maximum_scale", layer.maximum_scale},
             {"mask_width", layer.mask.width}, {"mask_height", layer.mask.height}};
+        if (layer.tile_pitch > 0.0F) result["vegetation"]["tile_pitch"] = layer.tile_pitch;
     }
     if (depth) {
         result["depth"] = *depth;
@@ -3760,7 +3761,8 @@ void EditorApplication::execute_mcp_command(
         }
         if (command.node_kind == SceneNodeKind::vegetation_layer) {
             VegetationLayer layer{.candidates = command.count, .seed = command.seed, .width = command.extent_x,
-                .depth = command.extent_z, .minimum_scale = command.minimum_scale, .maximum_scale = command.maximum_scale};
+                .depth = command.extent_z, .minimum_scale = command.minimum_scale, .maximum_scale = command.maximum_scale,
+                .tile_pitch = command.tile_pitch};
             if (command.secondary_text.front()) {
                 const auto relative = path_from_utf8(command.secondary_text.data());
                 const auto& root = ui_.asset_root();

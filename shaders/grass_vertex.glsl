@@ -21,6 +21,36 @@ const float VCR_GRASS_MAX_NATURAL_BEND = 0.22;
 const float VCR_GRASS_MAX_WIND_DISPLACEMENT = 0.34;
 const float VCR_GRASS_WIND_PERIOD_SECONDS = 256.0;
 const float VCR_GRASS_DEFAULT_SSS_STRENGTH = 0.65;
+const float VCR_GRASS_CREST_ROUGHNESS_REDUCTION = 0.32;
+const float VCR_GRASS_CREST_DIELECTRIC_F0 = 0.065;
+
+layout(set = 1, binding = 5, std140) uniform GrassWindMaterial
+{
+    layout(offset = 16) vec4 wave; // world-space XZ wave vector, angular frequency, active
+    vec4 response;                 // bend, sheen, world direction X/Z
+} grassWind;
+
+struct GrassWaveSample { vec2 offsetXZ; vec2 slopeXZ; float sheen; };
+
+GrassWaveSample grassWave(vec3 rest, float seconds, vec4 row0, vec4 row2)
+{
+    GrassWaveSample result = GrassWaveSample(vec2(0), vec2(0), 0.0);
+    seconds = abs(seconds);
+    if (grassWind.wave.w == 0.0 || seconds == 0.0) return result;
+    vec4 point = vec4(rest, 1.0);
+    vec2 worldXZ = vec2(dot(row0, point), dot(row2, point));
+    float crest = 0.5 + 0.5 * sin(dot(worldXZ, grassWind.wave.xy) - seconds * grassWind.wave.z);
+    float gust = crest * crest * smoothstep(0.0, 0.5, seconds);
+    float h = clamp(rest.y, 0.0, 1.0);
+    vec2 worldDir = grassWind.response.zw;
+    vec2 localDir = row0.xz * worldDir.x + row2.xz * worldDir.y;
+    localDir *= inversesqrt(max(dot(localDir, localDir), 1e-12));
+    vec2 bend = localDir * (gust * grassWind.response.x);
+    result.offsetXZ = bend * h * h;
+    result.slopeXZ = rest.y < 1.0 ? bend * (2.0 * h) : vec2(0);
+    result.sheen = gust * grassWind.response.y * clamp(h * 3.0, 0.0, 1.0);
+    return result;
+}
 
 struct GrassVertexResult {
     vec3 localPosition;
@@ -49,7 +79,8 @@ GrassVertexResult evaluateProceduralGrassVertex(
     vec2 encodedUv,
     float windSeconds,
     vec4 modelRow0,
-    vec4 modelRow2)
+    vec4 modelRow2,
+    vec3 restPosition, vec3 restNormal, vec3 restTangent)
 {
     const float twoPi = 6.28318530718;
     const uint packedU = uint(round(max(encodedUv.x, 0.0)));
@@ -57,6 +88,12 @@ GrassVertexResult evaluateProceduralGrassVertex(
     const uint cornerCode = min(packedU & 3u, 2u);
     const float side01 = float(cornerCode) * 0.5;
     const float t = clamp(encodedUv.y - VCR_GRASS_UV_V_BIAS, 0.0, 1.0);
+    // Cooked vertices already contain the validated reference blade. An authored
+    // wave bends it directly, without reconstructing the legacy wind a second time.
+    if (grassWind.wave.w != 0.0) {
+        return GrassVertexResult(restPosition, restNormal, restTangent,
+                                 vec2(side01, 1.0 - t), mix(0.42, 1.0, sqrt(t)));
+    }
 
     const float r2X = float((bladeIndex * 12664745u + 4538167u) & 0x00ffffffu) *
                       (1.0 / 16777216.0);

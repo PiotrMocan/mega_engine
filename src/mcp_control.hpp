@@ -365,6 +365,7 @@ struct McpCommand {
     float extent_z = 0.0F;
     float minimum_scale = 1.0F;
     float maximum_scale = 1.0F;
+    float tile_pitch = 0.0F;
     bool parent_supplied = false;
 };
 

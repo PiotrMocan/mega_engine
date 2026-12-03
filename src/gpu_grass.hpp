@@ -28,6 +28,8 @@ inline constexpr std::uint32_t max_gpu_grass_blades_per_patch = 4096U;
 inline constexpr float gpu_grass_uv_v_bias = -2.0F;
 
 inline constexpr float gpu_grass_patch_root_half_extent = 0.44F;
+inline constexpr float gpu_grass_root_jitter = 0.03F;
+inline constexpr float gpu_grass_tile_width = 2.0F * (gpu_grass_patch_root_half_extent - gpu_grass_root_jitter);
 inline constexpr float gpu_grass_min_blade_height = 0.34F;
 inline constexpr float gpu_grass_max_blade_height = 0.68F;
 inline constexpr float gpu_grass_min_blade_half_width = 0.011F;
@@ -43,7 +45,7 @@ inline constexpr float gpu_grass_reference_position_tolerance = 2.5e-3F;
 // and active animation wraps [512, +inf) back into [256, 512) where the startup envelope is 1.0,
 // preserving wind phase across wrap boundaries within floating-point precision
 // while reserving wind_seconds == 0.0 for the exact static reference pose.
-inline constexpr float gpu_grass_wind_period_seconds = 256.0F;
+inline constexpr float gpu_grass_wind_period_seconds = grass_wind_period;
 
 enum class GpuGrassCorner : std::uint32_t {
     left_edge = 0U,
@@ -148,6 +150,13 @@ struct GpuGrassBladeSample {
     return static_cast<float>(period + wrapped);
 }
 
+// Unjittered root coordinates cover one period of a square tile.
+[[nodiscard]] inline glm::vec2 gpu_grass_root_uv(const std::uint32_t blade_index) noexcept {
+    constexpr float unit = 1.0F / 16777216.0F;
+    return {static_cast<float>((blade_index * 12664745U + 4538167U) & 0x00ffffffU) * unit,
+            static_cast<float>((blade_index * 9560333U + 9142341U) & 0x00ffffffU) * unit};
+}
+
 [[nodiscard]] inline GpuGrassBladeSample evaluate_gpu_grass_blade(
     const std::uint32_t blade_index,
     const float side_01,
@@ -158,20 +167,17 @@ struct GpuGrassBladeSample {
     constexpr float two_pi = 6.28318530718F;
     // Fixed-point R2 quasi-random root layout keeps every nested blade prefix [0..N_lod)
     // distributed uniformly across the patch footprint.
-    const float r2_x = static_cast<float>(
-        (blade_index * 12664745U + 4538167U) & 0x00ffffffU) * (1.0F / 16777216.0F);
-    const float r2_z = static_cast<float>(
-        (blade_index * 9560333U + 9142341U) & 0x00ffffffU) * (1.0F / 16777216.0F);
+    const glm::vec2 uv = gpu_grass_root_uv(blade_index);
     const std::uint32_t seed_base = blade_index * 8U;
     const float jitter_x = (gpu_grass_hash_unit(seed_base + 0U) - 0.5F) * 0.06F;
     const float jitter_z = (gpu_grass_hash_unit(seed_base + 7U) - 0.5F) * 0.06F;
     const glm::vec2 root_xz{
         std::clamp(
-            (r2_x * 2.0F - 1.0F) * (gpu_grass_patch_root_half_extent - 0.03F) + jitter_x,
+            (uv.x - 0.5F) * gpu_grass_tile_width + jitter_x,
             -gpu_grass_patch_root_half_extent,
             gpu_grass_patch_root_half_extent),
         std::clamp(
-            (r2_z * 2.0F - 1.0F) * (gpu_grass_patch_root_half_extent - 0.03F) + jitter_z,
+            (uv.y - 0.5F) * gpu_grass_tile_width + jitter_z,
             -gpu_grass_patch_root_half_extent,
             gpu_grass_patch_root_half_extent),
     };

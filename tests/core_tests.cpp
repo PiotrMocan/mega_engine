@@ -2990,6 +2990,35 @@ int main() {
                    std::abs((*anchor)[1].y - 1.137146F) < 0.00001F,
                    "version one seed 42 retains its authored position and scale");
             {
+                vcr::VegetationLayer tiled{.width = 3.2F, .depth = 2.4F, .tile_pitch = 1.0F};
+                tiled.heightfield = vcr::VegetationHeightfield{2, 2, {0, 60, 120, 180}};
+                const auto restored = vcr::decode_vegetation_layer(vcr::encode_vegetation_layer(tiled));
+                expect(restored && restored->tile_pitch == 1 && vcr::vegetation_placement_count(*restored) == 6,
+                    "rectangular tiled layer round-trips with a fitted 3 by 2 grid");
+                bool covered = true;
+                for (unsigned i = 0; i < 6; ++i) {
+                    const auto m = *vcr::vegetation_placement(tiled, i);
+                    const float cell_x = tiled.width / 3, cell_z = tiled.depth / 2;
+                    for (float dx : {-0.5F, 0.5F}) for (float dz : {-0.5F, 0.5F}) {
+                        const glm::vec4 p = m * glm::vec4(dx, 0, dz, 1);
+                        const float gx = (p.x + tiled.width * 0.5F) / cell_x;
+                        const float gz = (p.z + tiled.depth * 0.5F) / cell_z;
+                        covered &= std::abs(gx - std::round(gx)) < 0.00001F && std::abs(gz - std::round(gz)) < 0.00001F &&
+                            std::abs(gx - (static_cast<float>(i % 3) + 0.5F)) < 0.50001F &&
+                            std::abs(gz - (static_cast<float>(i / 3) + 0.5F)) < 0.50001F &&
+                            std::abs(p.y - (gx / 3 * 0.6F + gz / 2 * 1.2F)) < 0.00001F;
+                    }
+                }
+                expect(covered, "all quarter-turned corners meet on the same terrain plane up to the outer edges");
+                tiled.mask = {3, 1, {255, 0, 255}};
+                expect(vcr::vegetation_placement(tiled, 0) && !vcr::vegetation_placement(tiled, 1) &&
+                    vcr::vegetation_placement(tiled, 2) && !vcr::vegetation_placement(tiled, 6),
+                    "mask removes just the designated tile columns and the fitted rectangle bounds placement");
+                tiled.width = tiled.depth = 8192;
+                tiled.tile_pitch = 0.05F;
+                expect(!vcr::valid_vegetation_layer(tiled), "tile grids reject candidate overflow before expansion");
+            }
+            {
                 auto hillside = recipe;
                 hillside.heightfield = vcr::VegetationHeightfield{2, 2, {-100, 0, 200, 800}};
                 auto encoded = vcr::encode_vegetation_layer(hillside);

@@ -63,6 +63,17 @@ struct VegetationPaintStroke {
         const VegetationPaintStroke&) = default;
 };
 
+struct GrassTileSettings {
+    bool enabled = false;
+    float center_density = 1.0F;
+    float edge_density = 1.0F;
+    float transition_softness = 0.65F;
+    float overlap = 0.15F;
+    std::uint32_t tufts_per_tile = 24U;
+
+    friend bool operator==(const GrassTileSettings&, const GrassTileSettings&) = default;
+};
+
 struct VegetationRecipe {
     std::string asset_slug{"silver_birch"};
     std::string display_name{"Silver Birch"};
@@ -89,6 +100,8 @@ struct VegetationRecipe {
     float frond_arch = 0.55F;
     float dry_skirt_ratio = 0.18F;
     std::uint32_t grass_blade_count = 512U;
+    GrassTileSettings grass_tile{};
+    GrassWindSettings grass_wind{};
 
     VegetationFoliageMode foliage_mode = VegetationFoliageMode::full;
     float foliage_density = 1.0F;
@@ -208,6 +221,9 @@ struct ProjectVegetationEntry {
 [[nodiscard]] std::string sanitize_vegetation_slug(std::string_view input);
 
 [[nodiscard]] VegetationRecipe sanitize_vegetation_recipe(VegetationRecipe recipe);
+
+// Center-to-center distance in model metres. Zero selects individual plants.
+[[nodiscard]] float grass_tile_pitch(const VegetationRecipe& recipe) noexcept;
 
 [[nodiscard]] const std::vector<VegetationPresetInfo>& vegetation_presets();
 

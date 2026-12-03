@@ -43,10 +43,11 @@ void main()
             inUv,
             frame.globalRotation.z,
             instance.row0,
-            instance.row2);
-        localPosition = frame.globalRotation.z == 0.0 ? inPosition : grass.localPosition;
+            instance.row2, inPosition, vec3(0), vec3(0));
+        localPosition = frame.globalRotation.z <= 0.0 ? inPosition : grass.localPosition;
         surfaceUv = grass.surfaceUv;
     }
+    localPosition.xz += grassWave(inPosition, frame.globalRotation.z, instance.row0, instance.row2).offsetXZ;
     const vec4 p = vec4(localPosition, 1);
     gl_Position = shadowPush.light * vec4(dot(instance.row0, p), dot(instance.row1, p), dot(instance.row2, p), 1);
     outUv = surfaceUv;

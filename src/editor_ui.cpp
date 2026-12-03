@@ -7946,12 +7946,25 @@ bool EditorUi::draw_vegetation_layer(SceneNode& node) {
     auto& draft = ui.layer_draft;
     auto& mask = draft.mask;
     ui_kit_.section_header(EditorIcon::terrain, "Vegetation density");
-    ui.layer_dirty |= ImGui::InputScalar("Candidates", ImGuiDataType_U32, &draft.candidates);
+    bool tiled = draft.tile_pitch > 0.0F;
+    if (ImGui::Checkbox("Tiled surface", &tiled)) {
+        draft.tile_pitch = tiled ? model_tile_pitch(asset_root() / path_from_utf8(node.asset_path)) : 0.0F;
+        ui.layer_dirty = true;
+    }
+    if (tiled) {
+        ui.layer_dirty |= ImGui::DragFloat("Tile pitch (m)", &draft.tile_pitch, 0.01F, 0.05F, 100.F, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+    } else {
+        ui.layer_dirty |= ImGui::InputScalar("Candidates", ImGuiDataType_U32, &draft.candidates);
+    }
     ui.layer_dirty |= ImGui::InputScalar("Seed", ImGuiDataType_U32, &draft.seed);
     ui.layer_dirty |= ImGui::DragFloat("Width (m)", &draft.width, 0.25F, 0.001F, 8192.F, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     ui.layer_dirty |= ImGui::DragFloat("Depth (m)", &draft.depth, 0.25F, 0.001F, 8192.F, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-    ui.layer_dirty |= ImGui::DragFloat("Minimum plant scale", &draft.minimum_scale, 0.01F, 0.001F, 100.F, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-    ui.layer_dirty |= ImGui::DragFloat("Maximum plant scale", &draft.maximum_scale, 0.01F, 0.001F, 100.F, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+    if (tiled) {
+        ImGui::Text("Tiles at full mask density  %u", vegetation_placement_count(draft));
+    } else {
+        ui.layer_dirty |= ImGui::DragFloat("Minimum plant scale", &draft.minimum_scale, 0.01F, 0.001F, 100.F, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+        ui.layer_dirty |= ImGui::DragFloat("Maximum plant scale", &draft.maximum_scale, 0.01F, 0.001F, 100.F, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+    }
     ImGui::Text("Density mask  %u x %u", mask.width, mask.height);
     if (const auto& field = draft.heightfield)
         ImGui::Text("Terrain heights  %u x %u", field->width, field->height);
@@ -8000,7 +8013,8 @@ bool EditorUi::draw_vegetation_layer(SceneNode& node) {
     }
     ImGui::TextWrapped("Black excludes plants. White uses full density. Right is +X, down is +Z.");
     const bool valid = valid_vegetation_layer(draft);
-    if (!valid) ImGui::TextWrapped("Use 1 to 100,000 candidates and a minimum scale at or below the maximum.");
+    if (!valid) ImGui::TextWrapped(tiled ? "Reduce the area or increase tile pitch to fit 100,000 tiles."
+        : "Use 1 to 100,000 candidates and a minimum scale at or below the maximum.");
     ImGui::BeginDisabled(!ui.layer_dirty || !valid);
     const bool apply = ImGui::Button("Apply layer");
     ImGui::EndDisabled();
@@ -8276,25 +8290,20 @@ void EditorUi::build_landscape(
             "Select an imported *.vcrasset.json model in Assets.",
             EditorTone::neutral);
     }
-    ImGui::Combo("Placement", &import_ui_->scatter_mode, "Procedural layer\0Individual objects\0");
-    const bool procedural = import_ui_->scatter_mode == 0;
+    ImGui::Combo("Placement", &import_ui_->scatter_mode, "Procedural layer\0Individual objects\0Tiled surface\0");
+    const bool tiled = import_ui_->scatter_mode == 2;
+    const bool procedural = import_ui_->scatter_mode != 1;
     if (ui_kit_.begin_property_grid("ScatterProperties")) {
         ui_kit_.property_row(procedural ? "Layer name" : "Name prefix");
         static_cast<void>(ImGui::InputText(
             "##ScatterName",
             scatter_name_prefix_.data(),
             scatter_name_prefix_.size()));
-        ui_kit_.property_row(procedural ? "Candidates" : "Count");
-        static_cast<void>(ImGui::DragScalar(
-            "##ScatterCount",
-            ImGuiDataType_U32,
-            &scatter_count_,
-            1.0F,
-            nullptr,
-            nullptr,
-            "%u"));
-        scatter_count_ = std::clamp(
-            scatter_count_, 1U, procedural ? max_vegetation_candidates : maximum_scatter_instances);
+        if (!tiled) {
+            ui_kit_.property_row(procedural ? "Candidates" : "Count");
+            ImGui::DragScalar("##ScatterCount", ImGuiDataType_U32, &scatter_count_, 1.0F);
+            scatter_count_ = std::clamp(scatter_count_, 1U, procedural ? max_vegetation_candidates : maximum_scatter_instances);
+        }
         ui_kit_.property_row("Seed");
         static_cast<void>(ImGui::InputScalar(
             "##ScatterSeed", ImGuiDataType_U32, &scatter_seed_));
@@ -8309,18 +8318,14 @@ void EditorUi::build_landscape(
             0.1F,
             8192.0F,
             "%.1f"));
-        ui_kit_.property_row("Scale min/max");
-        static_cast<void>(ImGui::DragFloat2(
-            "##ScatterScale",
-            scatter_scale_,
-            0.01F,
-            0.01F,
-            100.0F,
-            "%.2f"));
+        if (!tiled) {
+            ui_kit_.property_row("Scale min/max");
+            ImGui::DragFloat2("##ScatterScale", scatter_scale_, 0.01F, 0.01F, 100.0F, "%.2f");
+        }
         ui_kit_.end_property_grid();
     }
     const bool can_scatter = editable && selected_model &&
-        scatter_scale_[0] <= scatter_scale_[1];
+        (tiled || scatter_scale_[0] <= scatter_scale_[1]);
     if (ui_kit_.action_button(
             "ScatterVegetation",
             EditorIcon::add,
@@ -8347,10 +8352,12 @@ void EditorUi::build_landscape(
             }
             SceneDocument before = scene;
             if (procedural) {
+                const float pitch = tiled ? model_tile_pitch(asset_root() / selected_asset_->relative_path) : 0.0F;
                 const auto id = create_vegetation_layer(scene, scatter_name_prefix_.data(), selected_asset_->relative_display,
                     parent, {scatter_center_[0], scatter_center_[1], scatter_center_[2]},
                     {.candidates = scatter_count_, .seed = scatter_seed_, .width = scatter_size_[0],
-                     .depth = scatter_size_[1], .minimum_scale = scatter_scale_[0], .maximum_scale = scatter_scale_[1]}, error);
+                     .depth = scatter_size_[1], .minimum_scale = tiled ? 1.0F : scatter_scale_[0],
+                     .maximum_scale = tiled ? 1.0F : scatter_scale_[1], .tile_pitch = pitch}, error);
                 if (id) {
                     push_undo_snapshot(std::move(before));
                     static_cast<void>(select_node(scene, id));

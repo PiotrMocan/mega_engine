@@ -1,5 +1,6 @@
 #pragma once
 #include "model_lod_limits.hpp"
+#include "grass_wind.hpp"
 
 #include "pbr_material.hpp"
 #include "skeletal_animation.hpp"
@@ -33,6 +34,7 @@ inline constexpr std::uint32_t material_tidal_sand_bit = 256U;
 inline constexpr std::uint32_t material_tidal_swash_bit = 512U;
 inline constexpr std::uint32_t material_stream_water_bit = 1024U;
 inline constexpr std::uint32_t material_stream_bank_probes_bit = 2048U;
+inline constexpr std::uint32_t material_grass_wind_bit = 4096U;
 inline constexpr std::uint32_t material_coverage_transparent_mask =
     material_coverage_alpha_blend_bit | material_coverage_glass_bit;
 
@@ -95,6 +97,7 @@ struct CookedModelMaterial {
     // Opaque landscapes reuse the emission descriptor for a tiled sRGB detail map.
     std::optional<std::filesystem::path> landscape_detail_texture{};
     glm::vec4 landscape_parameters{}; // U repeats, fade start/end in metres, V repeats
+    GrassWindSettings grass_wind{};
     MaterialTessellation tessellation{};
     // Bits 0/1 select alpha masking/two-sided shading, bit 2 packed occlusion;
     // high 16 bits hold cutoff.

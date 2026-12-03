@@ -8,12 +8,12 @@ Standalone procedural vegetation authoring, 3D foliage painting, LOD optimizatio
 
 The tree fern, lace cyathea and windward palm styles cook separate, twisted leaflet strips on both sides of each rachis for LOD0 and LOD1. Their coarser crowns reuse the same atlas and sample attachment points from the full crown. This keeps the dry skirt and upright young leaves distributed throughout the six levels.
 
-## Archetypes & Built-in Presets (20 Presets Across 6 Archetypes)
+## Archetypes & Built-in Presets (21 Presets Across 6 Archetypes)
 
 | Archetype (`VegetationArchetype`) | Built-in Presets | Notes |
 | --- | --- | --- |
 | `grass_patch_gpu` | `meadow_fescue_gpu`, `steppe_dry_grass_gpu` | GPU-animated blade patches validated with `validate_gpu_grass_submesh` across LOD0–LOD5 |
-| `grass_tuft` | `wild_fern_tuft`, `wetland_reed_clump`, `rainforest_alocasia`, `inlet_sword_fern`, `inlet_maidenhair`, `inlet_asplenium` | Ground tufts, wetland reeds and arching elephant-ear leaves on individual petioles |
+| `grass_tuft` | `wild_fern_tuft`, `wetland_reed_clump`, `meadow_rush_tile`, `rainforest_alocasia`, `inlet_sword_fern`, `inlet_maidenhair`, `inlet_asplenium` | Ground tufts, a tileable rush bed, wetland reeds and arching elephant-ear leaves on individual petioles |
 | `bush` | `forest_hazel_bush`, `arid_scrub_bush` | Multi-stem branching woody shrubs |
 | `broadleaf_tree` | `silver_birch`, `ancient_oak`, `autumn_maple`, `winter_bare_oak`, `rainforest_fig` | Recursive branching crowns, full/sparse/bare foliage states, fig buttresses and hanging roots |
 | `conifer_tree` | `nordic_pine`, `alpine_spruce` | Whorl-tiered coniferous silhouettes |
@@ -24,6 +24,25 @@ The rainforest presets can be regenerated through the same CLI, MCP and editor e
 The **Fork asymmetry** control in the Growth panel sets `growth.fork_asymmetry` (0–1) for broadleaf trees. With a positive value, the trunk grows scaffold limbs with unequal forks and attached leaf sprays. Coarser LODs retain a subset of the same branch sockets. Zero preserves the original recipe generator.
 
 `sword_fern` produces narrow arching fronds on a creeping rhizome, `maidenhair` carries fan-shaped pinnae on long dark stipes, and `nest_fern` grows a rosette of strap-shaped leaves. The terrestrial and epiphytic forms share the grass-tuft archetype. Set `growth.frond_count` and `growth.frond_arch` to control the rosette. All three styles retain an angularly distributed subset of the original fronds through six exported LODs. `fig_spray`, `lace_cyathea` and `windward_palm` provide additional cutouts for broadleaf and palm recipes.
+
+## Continuous grass cover
+
+In **Grass coverage**, enable **Seamless grass tile** for a GPU patch or a mesh tuft. The two GPU grass presets and **Meadow Rush (Mesh Tile)** open with it enabled. Previously saved recipes open with their original layout. **Preview 10 x 10 tiles** shows how neighboring tiles meet.
+
+- **Center density** and **Edge density** set the fraction of candidate roots kept at the center and perimeter. Use 1 and 1 for a uniform meadow. Try 1 and 0.25 for dense centers, or swap them for dense edges.
+- **Transition softness** widens the gradient between the two densities. Zero gives a sharp change halfway from center to edge. One spreads the transition across that entire distance.
+- **Tile overlap** sets the shared fraction of the tile width, up to 0.45. Adjacent tiles gradually hand off density in that strip and at four-way corners. The displayed **Tile pitch** gives the resulting center-to-center spacing.
+- **Tufts per tile** sets the mesh plant budget. Each tuft keeps its attached stems and leaves. GPU tiles use **Blade / Clump Count** as their blade budget. Both budgets apply before density and overlap.
+
+Export the tile, select its main model in the level editor, and choose **Vegetation scatter → Placement → Tiled surface**. Set the area and click **Create vegetation layer**. The editor reads the pitch from the model and fits whole rows and columns to the rectangle. The layer inspector supports pitch, density-mask painting and import. Heightfield layers follow the local terrain triangle. The same layer loads in Play and in the standalone game. Via MCP, use `editor.landscape.scatter_model` with `procedural: true` and the exported `tile_pitch` in metres.
+
+The **Grass Tile Meadow** project in the shared projects directory opens a 32 × 20 m hillside with three GPU density profiles and a mesh rush bed. In Play, press **1** for the view from the meadow, **2** for the overview, or **3** to look down on waves crossing the blades. Use **WASD** and the mouse to move around.
+
+### Wind waves
+
+Enable **Wind waves** on a GPU grass or mesh tuft recipe. **Direction** sets the direction of travel in the world's XZ plane (0° points along +X). **Wavelength** sets the distance in metres between crests, and **Wave speed** controls how quickly they cross the ground. At zero speed, the wave holds its position. **Blade bend** controls the lean. **Wind sheen** controls how strongly the blades catch the light as a crest passes. Roots stay anchored. Neighbouring assets with the same direction, wavelength and speed share one wave, including across rotated tiles and LOD changes.
+
+Use **Preview 10 x 10 tiles** to see the wave travel. **Cook & Export** saves the controls in the recipe and writes them into the cooked grass materials. The level editor and standalone game use those materials directly. Existing recipes can enable the effect in the same panel. With voxel GI, moving blades receive indirect light and cast animated raster shadows. Static terrain and plants still supply the voxel occlusion.
 
 ## Key Studio Workflows
 
@@ -79,7 +98,7 @@ Gold dots mark recent crown picks while the studio generates the six LODs and te
 
 ## MCP Tools (17 tools)
 
-1. `veg.list_presets` — List all 20 built-in presets across the 6 archetypes.
+1. `veg.list_presets` — List all 21 built-in presets across the 6 archetypes.
 2. `veg.get_state` — Return active `recipe`, `bounds`, `report`, `arena`, `camera`, `lighting`, `paint_brush`, and `metrics`.
 3. `veg.apply_preset` — Switch active preset by `preset_id` with optional `seed`.
 4. `veg.set_recipe` — Merge partial or full recipe JSON changes and regenerate LODs.

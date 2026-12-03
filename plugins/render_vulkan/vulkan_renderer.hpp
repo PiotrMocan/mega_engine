@@ -123,7 +123,7 @@ public:
     }
     [[nodiscard]] bool gi_provisioned() const noexcept { return gi_provisioned_; }
     [[nodiscard]] std::uint32_t gpu_grass_instances() const noexcept { return gpu_grass_instances_; }
-    [[nodiscard]] float gpu_grass_wind_seconds() const noexcept { return gpu_grass_wind_seconds_; }
+    [[nodiscard]] float gpu_grass_wind_seconds() const noexcept { return glm::abs(gpu_grass_wind_seconds_); }
     [[nodiscard]] bool set_lighting_settings(LightingSettings settings) noexcept;
     [[nodiscard]] ToneMapper tone_mapper() const noexcept { return tone_mapper_; }
     [[nodiscard]] DepthPrepass depth_prepass() const noexcept { return depth_prepass_; }
@@ -834,6 +834,7 @@ private:
         const GpuTexture& displacement,
         const GpuTexture& emissive,
         const glm::vec4& emissive_factor,
+        const GrassWindUniform& grass_wind,
         std::string& error);
     [[nodiscard]] std::optional<std::uint32_t>
         find_or_load_editor_model(
@@ -1149,6 +1150,7 @@ private:
     float gpu_grass_wind_seconds_ = 0.0F;
     float previous_gpu_grass_wind_seconds_ = 0.0F;
     std::uint32_t gpu_grass_instances_ = 0;
+    bool has_grass_waves_ = false;
     std::optional<ScreenshotCapture> completed_screenshot_{};
 #if VCR_EDITOR_ENABLED
     EditorViewportResources editor_viewport_{};

@@ -48,10 +48,11 @@ void main()
             inUv,
             frame.globalRotation.z,
             instance.modelRow0,
-            instance.modelRow2);
-        sourcePosition = frame.globalRotation.z == 0.0 ? inPosition : grass.localPosition;
+            instance.modelRow2, inPosition, vec3(0), vec3(0));
+        sourcePosition = frame.globalRotation.z <= 0.0 ? inPosition : grass.localPosition;
         surfaceUv = grass.surfaceUv;
     }
+    sourcePosition.xz += grassWave(inPosition, frame.globalRotation.z, instance.modelRow0, instance.modelRow2).offsetXZ;
     const vec4 localPosition = vec4(sourcePosition, 1.0);
     const vec3 worldPosition = vec3(
         dot(instance.modelRow0, localPosition),

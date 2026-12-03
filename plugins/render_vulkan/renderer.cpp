@@ -900,6 +900,7 @@ void VulkanRenderer::initialize(VulkanContext &context, SDL_Window *window,
     gpu_grass_elapsed_seconds_ = 0.0;
     gpu_grass_wind_seconds_ = previous_gpu_grass_wind_seconds_ = 0.0F;
     gpu_grass_instances_ = 0;
+    has_grass_waves_ = false;
 }
 
 void VulkanRenderer::shutdown() noexcept {
@@ -1247,8 +1248,9 @@ bool VulkanRenderer::prepare_editor_viewport(VkExtent2D extent) {
 
 void VulkanRenderer::create_editor_material_resources() {
     const auto& limits = context_->properties().limits;
-    editor_material_emissive_stride_ = std::max({VkDeviceSize{16},
-        limits.minUniformBufferOffsetAlignment, limits.nonCoherentAtomSize});
+    const auto alignment = std::max(limits.minUniformBufferOffsetAlignment, limits.nonCoherentAtomSize);
+    const VkDeviceSize record_size = sizeof(glm::vec4) + sizeof(GrassWindUniform);
+    editor_material_emissive_stride_ = (record_size + alignment - 1) / alignment * alignment;
     if (editor_material_emissive_stride_ > 16U * 1024U ||
         limits.maxPerStageDescriptorUniformBuffers < 3U ||
         limits.maxPerStageDescriptorSamplers < 8U) {
@@ -1500,6 +1502,7 @@ VulkanRenderer::create_editor_material_descriptor(
     const GpuTexture& displacement,
     const GpuTexture& emissive,
     const glm::vec4& emissive_factor,
+    const GrassWindUniform& grass_wind,
     std::string& error) {
     if (editor_material_descriptor_pool_ == VK_NULL_HANDLE ||
         editor_material_descriptor_set_layout_ == VK_NULL_HANDLE) {
@@ -1523,12 +1526,12 @@ VulkanRenderer::create_editor_material_descriptor(
     if (normal.format() == VK_FORMAT_BC5_SNORM_BLOCK) normal_xy_encoding = -1.0F;
     const glm::vec4 material_factors{glm::vec3(emissive_factor),
         emissive_factor.w > 0.F ? emissive_factor.w : normal_xy_encoding};
-    editor_material_emissive_factors_.write(
-        std::as_bytes(std::span{&material_factors, 1U}), factor_offset);
+    const std::array record{material_factors, grass_wind.wave, grass_wind.response};
+    editor_material_emissive_factors_.write(std::as_bytes(std::span{record}), factor_offset);
     const VkDescriptorBufferInfo emission_info{
         .buffer = editor_material_emissive_factors_.handle(),
         .offset = factor_offset,
-        .range = sizeof(glm::vec4),
+        .range = sizeof(record),
     };
     VkDescriptorSet descriptor_set = VK_NULL_HANDLE;
     const VkDescriptorSetAllocateInfo allocate_info{
@@ -2917,7 +2920,7 @@ std::optional<std::uint32_t> VulkanRenderer::publish_editor_model(const Prepared
                 base_color, normal, metallic_roughness, displacement,
                 auxiliary_texture ? editor_texture_assets_[*auxiliary_texture].texture
                     : editor_default_base_color_texture_,
-                auxiliary_factors, error);
+                auxiliary_factors, material ? grass_wind_uniform(material->grass_wind) : GrassWindUniform{}, error);
         if (!descriptor) {
             if (material_index > 0U) {
                 const std::uint32_t allocated_count =
@@ -2981,7 +2984,9 @@ std::optional<std::uint32_t> VulkanRenderer::publish_editor_model(const Prepared
             }
         }
         std::uint32_t gi_first = 0, gi_count = 0;
-        if (gi_provisioned_) {
+        // Moving blades receive indirect light, but cannot be static voxel occluders.
+        if (gi_provisioned_ && (source.material_index >= model.materials.size() ||
+            !model.materials[source.material_index].grass_wind.deforms_geometry())) {
             std::vector<GiTriangle> triangles;
             triangles.reserve(static_cast<std::size_t>(source.index_count / 3));
             for (std::uint64_t i = source.first_index; i < source.first_index + source.index_count;
@@ -3035,7 +3040,8 @@ std::optional<std::uint32_t> VulkanRenderer::publish_editor_model(const Prepared
         }
         std::optional<Bounds> geometry_bounds;
         std::vector<JointBounds> joint_bounds;
-        if (!model.vegetation && material.model != MaterialModel::gpu_grass && !tessellation.enabled()) {
+        if (!model.vegetation && material.model != MaterialModel::gpu_grass && !tessellation.enabled() &&
+            !(coverage & material_grass_wind_bit)) {
             struct Range {
                 glm::vec3 lo{std::numeric_limits<float>::max()}, hi{std::numeric_limits<float>::lowest()};
                 void add(glm::vec3 p) { lo = glm::min(lo, p); hi = glm::max(hi, p); }
@@ -3103,6 +3109,11 @@ std::optional<std::uint32_t> VulkanRenderer::publish_editor_model(const Prepared
         }
     }
     gpu_asset.bounds.extent += glm::vec3(maximum_displacement);
+    float wind_pad = 0.F;
+    for (const auto& mat : model.materials)
+        if (mat.grass_wind.enabled) wind_pad = std::max(wind_pad, mat.grass_wind.bend);
+    gpu_asset.bounds.extent += glm::vec3(wind_pad, 0.F, wind_pad);
+    if (wind_pad > 0.F) gpu_asset.occlusion_boxes.clear();
     if (model.is_skinned()) {
         const float max_extent = std::max({
             gpu_asset.bounds.extent.x,
@@ -3327,6 +3338,7 @@ bool VulkanRenderer::update_editor_scene(
     transparent_model_draw_indices_.clear();
     gpu_grass_instances_ = 0;
     total_model_instances_ = 0U;
+    has_grass_waves_ = false;
     alpha_masked_model_instances_ = 0U;
     scene_metadata_.clear();
     local_lights_.clear();
@@ -3468,6 +3480,7 @@ bool VulkanRenderer::update_editor_scene(
                 (detail_aa == ObjectAntiAliasing::asset && asset.detail_aa);
             const auto draw_coverage = local_aa ? submesh.coverage | material_coverage_detail_aa_bit : submesh.coverage;
             has_local_aa_draws_ |= local_aa;
+            has_grass_waves_ |= (draw_coverage & material_grass_wind_bit) != 0;
             if (submesh.material.model == MaterialModel::gpu_grass)
                 gpu_grass_instances_ += static_cast<std::uint32_t>(instance_count);
             const std::uint32_t first_instance =
@@ -3734,7 +3747,7 @@ bool VulkanRenderer::apply_editor_material(
                 submesh.tessellation = tessellation;
                 const auto updated_coverage = coverage.value_or(submesh.coverage) |
                     (submesh.coverage & (material_landscape_detail_bit | material_tidal_sand_bit | material_tidal_swash_bit |
-                                         material_stream_water_bit | material_stream_bank_probes_bit));
+                                         material_stream_water_bit | material_stream_bank_probes_bit | material_grass_wind_bit));
                 if (submesh.coverage != updated_coverage) {
                     const std::uint32_t diff = submesh.coverage ^ updated_coverage;
                     const bool gi_coverage_changed = (diff & (material_coverage_transparent_mask |
@@ -7048,13 +7061,17 @@ void VulkanRenderer::update_frame_uniform(
                              extent);
     }
 #endif
-    const bool grass_frozen = gpu_grass_instances_ == 0 ||
-        !authored_scene_enabled_ || mode_ == RunMode::instancing ||
-        (lighting_settings_.dynamic && gi_provisioned_ && lighting_settings_.voxel_gi);
-    const float wind = wrap_gpu_grass_wind_seconds(gpu_grass_elapsed_seconds_, grass_frozen);
+    const bool voxel_gi = lighting_settings_.dynamic && gi_provisioned_ && lighting_settings_.voxel_gi;
+    const bool grass_frozen = !authored_scene_enabled_ || mode_ == RunMode::instancing ||
+        (!has_grass_waves_ && (gpu_grass_instances_ == 0 || voxel_gi));
+    // A negative clock keeps legacy voxelized blades in their reference pose.
+    // Authored waves use the absolute clock in raster, shadow and temporal passes.
+    const float phase = wrap_gpu_grass_wind_seconds(gpu_grass_elapsed_seconds_, grass_frozen);
+    const float wind = voxel_gi ? -phase : phase;
     if (wind != gpu_grass_wind_seconds_) {
         shadow_dirty_ = true;
-        if ((wind == 0.0F) != (gpu_grass_wind_seconds_ == 0.0F))
+        if ((wind == 0.0F) != (gpu_grass_wind_seconds_ == 0.0F) ||
+            (wind < 0.F) != (gpu_grass_wind_seconds_ < 0.F))
             invalidate_temporal_history();
     }
     gpu_grass_wind_seconds_ = wind;
@@ -7396,7 +7413,7 @@ void VulkanRenderer::create_pipeline() {
                 .binding = 5U,
                 .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                 .descriptorCount = 1U,
-                .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+                .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
             },
         };
         const VkDescriptorSetLayoutCreateInfo material_layout_info{
@@ -10096,7 +10113,7 @@ bool VulkanRenderer::draw_frame(
                 frame_now - last_frame_time_).count());
     }
     last_frame_time_ = frame_now;
-    if (gpu_grass_instances_ != 0 && std::isfinite(fsr_frame_time_ms_))
+    if ((gpu_grass_instances_ != 0 || has_grass_waves_) && std::isfinite(fsr_frame_time_ms_))
         gpu_grass_elapsed_seconds_ += std::clamp(static_cast<double>(fsr_frame_time_ms_) * 0.001, 0.0, 0.25);
     // Double accumulation avoids frame-rate-dependent loss of small deltas.
 #if VCR_EDITOR_ENABLED

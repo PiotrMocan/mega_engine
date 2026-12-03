@@ -178,7 +178,7 @@ Tradeoff under `select_lod` (`error * scale * pixels / distance <= threshold`):
 
 ## Voxel GI and wind
 
-Voxel GI uses the cooked reference geometry. With voxel GI active, the renderer freezes blade wind at its reference pose so rasterized grass, its shadow, and indirect lighting agree.
+Voxel GI uses the cooked reference geometry. With voxel GI active, legacy GPU grass stays in its reference pose. Materials exported with **Wind waves** from Vegetation Studio use their authored motion, receive indirect lighting, and cast moving raster shadows. Blades with a positive authored bend are excluded from static voxel occlusion.
 
 ## Fixture generator and schema
 

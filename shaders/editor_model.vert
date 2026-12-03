@@ -99,8 +99,8 @@ void main()
             inUv,
             frame.globalRotation.z,
             instance.modelRow0,
-            instance.modelRow2);
-        sourcePosition = frame.globalRotation.z == 0.0 ? inPosition : grass.localPosition;
+            instance.modelRow2, inPosition, inNormal, inTangent.xyz);
+        sourcePosition = frame.globalRotation.z <= 0.0 ? inPosition : grass.localPosition;
         sourceNormal = grass.localNormal;
         sourceTangent = vec4(grass.localTangent, 1.0);
         surfaceUv = grass.surfaceUv;
@@ -111,6 +111,11 @@ void main()
             ? subsurfaceStrength
             : VCR_GRASS_DEFAULT_SSS_STRENGTH;
     }
+    GrassWaveSample wave = grassWave(inPosition, frame.globalRotation.z, instance.modelRow0, instance.modelRow2);
+    sourcePosition.xz += wave.offsetXZ;
+    sourceNormal.y -= dot(sourceNormal.xz, wave.slopeXZ);
+    sourceTangent.xz += wave.slopeXZ * sourceTangent.y;
+    materialParameters.y *= 1.0 - VCR_GRASS_CREST_ROUGHNESS_REDUCTION * wave.sheen;
     const vec4 localPosition = vec4(sourcePosition, 1.0);
     const vec3 worldPosition = vec3(
         dot(instance.modelRow0, localPosition),
@@ -271,7 +276,8 @@ void main()
         frame.lightViewProjection * vec4(worldPosition, 1.0);
     outWorldPosition = worldPosition;
     outMaterialParameters = vertexMaterialParameters;
-    outDielectricF0 = materialDielectricF0(instance.indexOfRefraction);
+    float f0 = materialDielectricF0(instance.indexOfRefraction);
+    outDielectricF0 = mix(f0, max(f0, VCR_GRASS_CREST_DIELECTRIC_F0), wave.sheen);
     outMaterialModel = shadingModel;
     outSubsurfaceProfile = subsurfaceProfile;
     outSubsurfaceStrength = subsurfaceStrength;

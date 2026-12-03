@@ -1,6 +1,7 @@
 #pragma once
 
 #include "scene_transform.hpp"
+#include <filesystem>
 
 #include <glm/mat4x4.hpp>
 
@@ -11,6 +12,8 @@
 #include <vector>
 
 namespace vcr {
+
+[[nodiscard]] float model_tile_pitch(const std::filesystem::path& manifest);
 
 inline constexpr std::uint32_t maximum_scatter_instances = 10'000U;
 

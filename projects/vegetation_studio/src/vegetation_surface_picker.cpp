@@ -38,6 +38,8 @@ bool VegetationSurfacePicker::build(GeneratedVegetationAsset asset, std::string&
     }
 
     VegetationSurfacePicker next;
+    next.material_wind_.reserve(model.materials.size());
+    for (const auto& mat : model.materials) next.material_wind_.push_back(grass_wind_uniform(mat.grass_wind));
     struct Item { Face face; Box box; };
     std::vector<Item> items;
     items.reserve(model.indices.size() / 3);
@@ -82,6 +84,9 @@ bool VegetationSurfacePicker::build(GeneratedVegetationAsset asset, std::string&
                     const float t = uv->height_t, horizontal = gpu_grass_max_wind_displacement * t * t;
                     pad = {horizontal, vertical_pad * t, horizontal};
                 }
+                const float height = std::clamp(p.y, 0.F, 1.F);
+                const float wave_pad = next.material_wind_[sub.material_index].response.x * height * height;
+                pad += glm::vec3(wave_pad, 0.F, wave_pad);
                 item.box.include({p - pad, p + pad});
             }
             if (grass) {
@@ -197,9 +202,14 @@ bool VegetationSurfacePicker::bake_sky_visibility(GeneratedVegetationAsset& asse
 }
 
 glm::vec3 VegetationSurfaceHit::position_at(float wind_seconds) const noexcept {
-    if (blade == UINT32_MAX || wind_seconds <= 0) return reference_position;
-    const auto delta = evaluate_gpu_grass_blade(blade, 0.5F, 1, wind_seconds).position - rest_tip;
-    return reference_position + delta * wind_weights;
+    glm::vec3 p = reference_position;
+    if (wind_seconds <= 0) return p;
+    if (blade != UINT32_MAX && wave.wave.w == 0.F)
+        p += (evaluate_gpu_grass_blade(blade, 0.5F, 1, wind_seconds).position - rest_tip) * wind_weights;
+    if (wave.wave.w != 0.F) {
+        for (int i = 0; i < 3; ++i) p += barycentric[i] * grass_wave_offset(wave, wave_anchors[i], wind_seconds);
+    }
+    return p;
 }
 
 std::optional<VegetationSurfaceHit> VegetationSurfacePicker::pick(glm::vec3 origin, glm::vec3 direction,
@@ -217,8 +227,9 @@ std::optional<VegetationSurfaceHit> VegetationSurfacePicker::pick(glm::vec3 orig
     const auto& model = asset_.lod_models.front();
     const auto intersect = [&](const Face& face) {
         const auto& material = model.materials[face.material];
+        const auto& wave = material_wind_[face.material];
         glm::vec3 delta{};
-        if (face.blade != UINT32_MAX && wind_seconds > 0) {
+        if (face.blade != UINT32_MAX && wave.wave.w == 0.F && wind_seconds > 0) {
             auto& blade = blades_[face.blade];
             if (blade.query != query_) {
                 blade.delta = evaluate_gpu_grass_blade(face.blade, 0.5F, 1, wind_seconds).position - blade.rest_tip;
@@ -236,7 +247,7 @@ std::optional<VegetationSurfaceHit> VegetationSurfacePicker::pick(glm::vec3 orig
                 const float t = std::clamp(v.texcoord[1] - gpu_grass_uv_v_bias, 0.0F, 1.0F);
                 weights[i] = {t*t, t, t*t};
             }
-            p[i] = rest[i] + delta * weights[i];
+            p[i] = rest[i] + delta * weights[i] + grass_wave_offset(wave, rest[i], wind_seconds);
         }
         const auto e1 = p[1] - p[0], e2 = p[2] - p[0], h = glm::cross(direction, e2);
         const float det = glm::dot(e1, h);
@@ -260,6 +271,7 @@ std::optional<VegetationSurfaceHit> VegetationSurfacePicker::pick(glm::vec3 orig
             .reference_position = w * rest[0] + u * rest[1] + v * rest[2],
             .wind_weights = w * weights[0] + u * weights[1] + v * weights[2],
             .rest_tip = face.blade != UINT32_MAX ? blades_[face.blade].rest_tip : glm::vec3(0),
+            .wave = wave, .wave_anchors = rest, .barycentric = {w, u, v},
             .first_index = face.first, .blade = face.blade, .paintable = masked || face.blade != UINT32_MAX};
     };
     // Bounds were validated at bake time. Reuse one reciprocal per axis for the whole ray.

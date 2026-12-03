@@ -35,8 +35,11 @@ struct VegetationLayer {
     float minimum_scale = 0.8F, maximum_scale = 1.2F;
     VegetationDensityMask mask{};
     std::optional<VegetationHeightfield> heightfield;
+    // Native center-to-center spacing of the cooked square tile, in metres. Zero scatters plants.
+    float tile_pitch = 0.0F;
 };
 
+[[nodiscard]] unsigned vegetation_placement_count(const VegetationLayer& layer) noexcept;
 [[nodiscard]] bool valid_vegetation_layer(const VegetationLayer& layer) noexcept;
 // Call with a validated layer. Each candidate uses its own random stream.
 [[nodiscard]] std::optional<glm::mat4> vegetation_placement(

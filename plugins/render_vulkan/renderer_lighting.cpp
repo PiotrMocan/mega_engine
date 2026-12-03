@@ -468,8 +468,11 @@ std::size_t VulkanRenderer::gi_model_upload_bytes(const PreparedModel &prepared)
     if (!gi_provisioned_ || !prepared.model)
         return 0;
     std::uint64_t triangles = 0;
-    for (const auto &submesh : prepared.model->submeshes)
-        triangles += submesh.index_count / 3;
+    for (const auto &submesh : prepared.model->submeshes) {
+        if (submesh.material_index >= prepared.model->materials.size() ||
+            !prepared.model->materials[submesh.material_index].grass_wind.deforms_geometry())
+            triangles += submesh.index_count / 3;
+    }
     // Every submesh is staged separately; its alignment gap also consumes the arena.
     const auto bytes = triangles * sizeof(GiTriangle) +
                        prepared.model->submeshes.size() * (UploadBatch::alignment - 1);
@@ -501,6 +504,7 @@ void VulkanRenderer::snapshot_voxel_scene() {
     for (const auto &draw : editor_model_draws_) {
         if ((draw.coverage & material_coverage_transparent_mask) != 0U) continue;
         const auto &submesh = editor_model_assets_[draw.asset_index].submeshes[draw.submesh_index];
+        if (!submesh.gi_count) continue;
         const float cutoff = static_cast<float>(draw.coverage >> 16U) / 65535.0F;
         for (unsigned i = 0; i < draw.instance_count; ++i) {
             const auto record = draw.first_instance + i;

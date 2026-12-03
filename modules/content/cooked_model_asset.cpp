@@ -1087,6 +1087,20 @@ parse_material(
         }
         coverage |= material_landscape_detail_bit;
     }
+    GrassWindSettings wind;
+    if (const auto settings = metadata.find("grass_wind"); settings != metadata.end()) {
+        if (!settings->is_object() || has_tessellation || (coverage & material_coverage_transparent_mask) ||
+            !json_float_in_range(*settings, "direction_degrees", -180.F, 180.F, wind.direction_degrees) ||
+            !json_float_in_range(*settings, "wavelength_m", 0.5F, 32.F, wind.wavelength) ||
+            !json_float_in_range(*settings, "speed_mps", 0.F, 8.F, wind.speed) ||
+            !json_float_in_range(*settings, "bend_m", 0.F, 0.5F, wind.bend) ||
+            !json_float_in_range(*settings, "sheen", 0.F, 1.F, wind.sheen)) {
+            return CookedModelLoadError{.code = CookedModelLoadErrorCode::invalid_material,
+                .message = "Invalid grass wind settings for an opaque or cutout material.", .path = material_diag_path};
+        }
+        wind.enabled = true;
+        coverage |= material_grass_wind_bit;
+    }
     std::string shoe_sound;
     if (metadata.contains("shoe_contact_sound")) {
         if (!json_string(metadata, "shoe_contact_sound", options.maximum_reference_bytes, shoe_sound) ||
@@ -1108,6 +1122,7 @@ parse_material(
         .emissive_texture = std::move(emissive_texture),
         .landscape_detail_texture = std::move(landscape_detail),
         .landscape_parameters = landscape_parameters,
+        .grass_wind = wind,
         .tessellation = tessellation,
         .coverage = coverage,
     };

@@ -2,6 +2,7 @@
 #include "cooked_model_asset.hpp"
 #include "cooked_texture_asset.hpp"
 #include "gpu_grass.hpp"
+#include "editor_scene_tools.hpp"
 #include "model_lod.hpp"
 #include "studio_brush_history.hpp"
 #include "vegetation_generator.hpp"
@@ -87,7 +88,7 @@ bool materials_equal(
     return true;
 }
 
-bool test_visible_brush_surface() {
+bool test_visible_brush_surface(bool authored_wind) {
     // An asymmetric atlas distinguishes repeat addressing, bilinear filtering and the render-time V flip.
     GeneratedVegetationAsset asset;
     asset.foliage_atlas = {2, 2, std::vector<std::uint8_t>(16, 0)};
@@ -130,6 +131,8 @@ bool test_visible_brush_surface() {
     auto& blades = grass.lod_models.front();
     blades.materials.emplace_back().factors.model = MaterialModel::gpu_grass;
     blades.materials.front().coverage = 2;
+    blades.materials.front().grass_wind = {.enabled = authored_wind, .direction_degrees = 118.F, .bend = 0.44F};
+    const auto wave = grass_wind_uniform(blades.materials.front().grass_wind);
     constexpr std::array<float, 3> heights{0.6F, 0.6F, 1};
     constexpr std::array<GpuGrassCorner, 3> corners{GpuGrassCorner::left_edge, GpuGrassCorner::right_edge,
         GpuGrassCorner::center_tip};
@@ -137,8 +140,11 @@ bool test_visible_brush_surface() {
     constexpr std::uint32_t blade = 13;
     const auto points = [&](float wind) {
         std::array<glm::vec3, 3> p{};
-        for (std::size_t i = 0; i < p.size(); ++i)
-            p[i] = evaluate_gpu_grass_blade(blade, sides[i], heights[i], wind).position;
+        for (std::size_t i = 0; i < p.size(); ++i) {
+            const auto rest = evaluate_gpu_grass_blade(blade, sides[i], heights[i]).position;
+            p[i] = authored_wind ? rest + grass_wave_offset(wave, rest, wind) :
+                evaluate_gpu_grass_blade(blade, sides[i], heights[i], wind).position;
+        }
         return p;
     };
     const auto centroid = [](const auto& p) { return (p[0] + p[1] + p[2]) / 3.0F; };
@@ -194,7 +200,7 @@ bool test_leaf_sky_visibility() {
 
 bool test_all_presets_and_lods() {
     const auto& presets = vegetation_presets();
-    if (!expect(presets.size() == 20U, "Expected 20 curated vegetation presets.")) {
+    if (!expect(presets.size() == 21U, "Expected 21 curated vegetation presets.")) {
         return false;
     }
 
@@ -431,6 +437,93 @@ bool test_seed_determinism() {
         "Different seed produced identical geometry.");
 }
 
+std::set<std::uint32_t> blade_ids(const CookedModelAsset& model) {
+    std::set<std::uint32_t> ids;
+    for (const auto& vertex : model.vertices) {
+        const auto uv = decode_gpu_grass_uv(vertex.texcoord);
+        if (uv && uv->corner == GpuGrassCorner::center_tip) ids.insert(uv->blade_index);
+    }
+    return ids;
+}
+
+bool test_grass_tiles() {
+    auto recipe = find_vegetation_preset("meadow_fescue_gpu")->recipe;
+    auto old_json = serialize_vegetation_recipe_json(recipe);
+    old_json.erase("grass_tile");
+    old_json.erase("grass_wind");
+    VegetationRecipe old_recipe;
+    std::string error;
+    if (!expect(deserialize_vegetation_recipe_json(old_json, old_recipe, error) && grass_tile_pitch(old_recipe) == 0 &&
+                !old_recipe.grass_wind.enabled, "Older recipes retain their clumps and original motion.")) return false;
+    GrassWindSettings settings{.enabled = true, .direction_degrees = 0.F, .wavelength = 4.F, .speed = 2.F};
+    const auto wind = grass_wind_uniform(settings);
+    const glm::vec3 tip{1.F, 1.F, 0.F};
+    const auto crest = grass_wave_offset(wind, tip, 2.F);
+    if (!expect(std::abs(crest.x - settings.bend) < 1e-5F &&
+        glm::length(grass_wave_offset(wind, tip, 1.F)) < 1e-5F &&
+        glm::distance(crest, grass_wave_offset(wind, tip + glm::vec3(2.F, 0.F, 0.F), 3.F)) < 1e-5F &&
+        glm::distance(crest, grass_wave_offset(wind, tip, 2.F + grass_wind_period)) < 1e-5F &&
+        grass_wave_offset(wind, {1,0,0}, 2.F) == glm::vec3(0),
+        "Wave crests travel at the authored speed, wrap continuously and keep roots fixed.")) return false;
+    settings.speed = 0.F;
+    settings.direction_degrees = 180.F;
+    const auto standing = grass_wind_uniform(settings);
+    if (!expect(grass_wave_offset(standing, {-1,1,0}, 1.F).x < -0.19F &&
+        grass_wave_offset(standing, tip, 1.F) == grass_wave_offset(standing, tip, 47.F),
+        "Reversing the wind reverses the lean. Zero speed holds the wave in place.")) return false;
+    recipe.grass_blade_count = 2048;
+    auto& tile = recipe.grass_tile;
+    GeneratedVegetationAsset asset;
+    tile.overlap = 0.3F;
+    if (!expect(generate_vegetation_asset(recipe, asset, error), error)) return false;
+    auto ids = blade_ids(asset.lod_models[0]);
+    std::array<unsigned, 16> bins{};
+    for (auto id : ids) {
+        const auto p = evaluate_gpu_grass_blade(id, 0.5F, 0.0F).position;
+        const auto uv = glm::fract(glm::vec2(p.x, p.z) / grass_tile_pitch(recipe) + 0.5F);
+        ++bins[static_cast<unsigned>(uv.x * 4) + 4 * static_cast<unsigned>(uv.y * 4)];
+    }
+    const float average = static_cast<float>(ids.size()) / static_cast<float>(bins.size());
+    for (auto bin : bins) if (!expect(bin > average * 0.65F && bin < average * 1.35F,
+        "Uniform overlapping tiles must cover edge, corner and interior bins at comparable density.")) return false;
+    for (std::size_t lod = 1; lod < model_lod_count; ++lod) {
+        const auto coarser = blade_ids(asset.lod_models[lod]);
+        if (!expect(!coarser.empty() && std::ranges::includes(ids, coarser),
+                    "Every coarser LOD retains a subset of the same tile roots.")) return false;
+        ids = coarser;
+    }
+    tile.overlap = 0.0F;
+    tile.transition_softness = 0.0F;
+    for (const bool dense_center : {true, false}) {
+        tile.center_density = dense_center ? 1.F : 0.F;
+        tile.edge_density = 1.F - tile.center_density;
+        if (!expect(generate_vegetation_asset(recipe, asset, error), error)) return false;
+        for (const auto id : blade_ids(asset.lod_models[0])) {
+            const auto d = glm::abs(gpu_grass_root_uv(id) - 0.5F);
+            if (!expect((std::max(d.x, d.y) < 0.25F) == dense_center,
+                        "Zero-softness tile obeys both density directions.")) return false;
+        }
+    }
+    tile.transition_softness = 1.F;
+    if (!expect(generate_vegetation_asset(recipe, asset, error), error)) return false;
+    const auto soft = blade_ids(asset.lod_models[0]);
+    if (!expect(std::ranges::any_of(soft, [](auto id) {
+            const auto d = glm::abs(gpu_grass_root_uv(id) - 0.5F);
+            return std::max(d.x, d.y) < 0.22F;
+        }), "Softness blends the edge profile into the interior.")) return false;
+    auto mesh = find_vegetation_preset("meadow_rush_tile")->recipe;
+    mesh.grass_tile.overlap = 0.0F;
+    mesh.grass_tile.tufts_per_tile = 32;
+    if (!expect(generate_vegetation_asset(mesh, asset, error), error)) return false;
+    std::array<bool, 4> corners{};
+    for (const auto& p : asset.foliage_cluster_centers) {
+        if (std::min(std::abs(p.x), std::abs(p.z)) > grass_tile_pitch(mesh) * 0.29F)
+            corners[(p.x > 0 ? 1U : 0U) + (p.z > 0 ? 2U : 0U)] = true;
+    }
+    return expect(std::ranges::all_of(corners, [](bool present) { return present; }),
+                  "Mesh grass reaches all four corners of the tile.");
+}
+
 bool test_gpu_grass_validation() {
     for (const char* id : {"meadow_fescue_gpu", "steppe_dry_grass_gpu"}) {
         const auto preset = find_vegetation_preset(id);
@@ -587,6 +680,8 @@ bool test_export_import_and_preview_round_trip() {
     if (!expect(grass_exported, "Grass export failed: " + error)) {
         return false;
     }
+    if (!expect(model_tile_pitch(grass_summary.lod0_model_file) == grass_tile_pitch(grass->recipe),
+                "Editor tiled surface reads the pitch used by the Studio preview.")) return false;
 
     const CookedModelLoadResult loaded_palm =
         load_cooked_model_asset(asset_root, palm_summary.lod0_relative_path);
@@ -655,6 +750,8 @@ bool test_export_import_and_preview_round_trip() {
         return false;
     }
     for (const CookedModelMaterial& mat : loaded_grass->materials) {
+        if (!expect(mat.grass_wind == grass->recipe.grass_wind && (mat.coverage & material_grass_wind_bit),
+                    "The engine restores the authored wind on the exported blade material.")) return false;
         if (!expect(
                 mat.base_color_texture.has_value() &&
                 mat.normal_texture.has_value() &&
@@ -927,7 +1024,7 @@ int main() {
                 history.redo(layer) && layer == std::vector<int>{12,13},
                 "A reopened recipe supports individual dabs without reviving another document.")) return 1;
     }
-    if (!test_visible_brush_surface()) return 1;
+    if (!test_visible_brush_surface(false) || !test_visible_brush_surface(true)) return 1;
     if (!test_leaf_sky_visibility()) return 1;
     if (!test_all_presets_and_lods()) {
         return 1;
@@ -935,7 +1032,7 @@ int main() {
     if (!test_seed_determinism()) {
         return 1;
     }
-    if (!test_gpu_grass_validation()) {
+    if (!test_grass_tiles() || !test_gpu_grass_validation()) {
         return 1;
     }
     if (!test_foliage_variations_and_painting()) {

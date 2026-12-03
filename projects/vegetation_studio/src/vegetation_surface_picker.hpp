@@ -9,6 +9,9 @@ struct VegetationSurfaceHit {
     // Blades bend quadratically in XZ and linearly in Y. Interpolate those
     // weights on the rendered triangle to carry the dab across wind phases.
     glm::vec3 wind_weights{}, rest_tip{};
+    GrassWindUniform wave{};
+    std::array<glm::vec3, 3> wave_anchors{};
+    glm::vec3 barycentric{};
     std::uint32_t first_index = 0, blade = UINT32_MAX;
     bool paintable = false;
     glm::vec3 position_at(float wind_seconds) const noexcept;
@@ -37,6 +40,7 @@ private:
     std::vector<Face> faces_;
     std::vector<Node> nodes_;
     std::vector<Blade> blades_;
+    std::vector<GrassWindUniform> material_wind_;
     std::uint64_t query_ = 0;
 };
 } // namespace vcr

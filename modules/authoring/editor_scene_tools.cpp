@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <fstream>
 #include <string>
+#include <nlohmann/json.hpp>
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -25,6 +27,18 @@ namespace {
 }
 
 } // namespace
+
+float model_tile_pitch(const std::filesystem::path& manifest) {
+    std::error_code ec;
+    if (std::filesystem::file_size(manifest, ec) > 4U * 1024U * 1024U || ec) return 1.0F;
+    std::ifstream input(manifest, std::ios::binary);
+    if (!input) return 1.0F;
+    const auto json = nlohmann::json::parse(input, nullptr, false);
+    const auto it = json.find("grass_tile_pitch");
+    if (it == json.end() || !it->is_number()) return 1.0F;
+    const float pitch = it->get<float>();
+    return pitch >= 0.05F && pitch <= 100.F ? pitch : 1.0F;
+}
 
 SceneNodeId duplicate_scene_subtree(
     SceneDocument& scene,
