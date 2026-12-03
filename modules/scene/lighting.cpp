@@ -37,7 +37,49 @@ SunState evaluate_sun(double hour) noexcept {
 void DirtyVoxelBricks::reset(glm::vec3 origin, float cell) noexcept {
     origin_ = origin;
     cell_ = cell;
+    offset_ = {};
     dirty_.set();
+}
+void DirtyVoxelBricks::scroll(glm::vec3 origin) noexcept {
+    const glm::vec3 steps = (origin - origin_) / (gi_brick_size * cell_);
+    const glm::vec3 rounded{std::round(steps.x), std::round(steps.y), std::round(steps.z)};
+    // A teleport has no overlap. Also rebuild if float precision no longer
+    // describes a whole-brick displacement accurately enough to reuse surfaces.
+    if (!glm::all(glm::lessThan(glm::abs(rounded), glm::vec3(gi_bricks_axis))) ||
+        !glm::all(glm::lessThan(glm::abs(steps - rounded), glm::vec3(0.0001F)))) {
+        reset(origin, cell_);
+        return;
+    }
+    const glm::ivec3 shift(rounded);
+    const auto old = dirty_;
+    for (unsigned i = 0; i < gi_brick_count; ++i) {
+        const glm::ivec3 p = glm::ivec3(i % 8, (i / 8) % 8, i / 64) + shift;
+        const bool outside = glm::any(glm::lessThan(p, glm::ivec3(0))) ||
+                             glm::any(glm::greaterThanEqual(p, glm::ivec3(gi_bricks_axis)));
+        bool needs_update = outside;
+        if (!outside) {
+            const glm::uvec3 source(p);
+            constexpr std::size_t row_stride = gi_bricks_axis;
+            const std::size_t row = source.z * row_stride + source.y;
+            needs_update = old.test(row * gi_bricks_axis + source.x);
+        }
+        dirty_.set(i, needs_update);
+    }
+    offset_ = (offset_ + glm::uvec3(shift) * gi_brick_size) & (gi_resolution - 1U);
+    origin_ = origin;
+}
+void VoxelProbeHistory::advance(double seconds) noexcept {
+    constexpr double transition_seconds = 0.2;
+    blend = static_cast<float>(std::min(1.0, blend + seconds / transition_seconds));
+}
+void VoxelProbeHistory::publish(glm::vec4 grid) noexcept {
+    if (grid == current) return; // A sun or geometry refresh writes the same bank.
+    if (ready()) {
+        previous = current;
+        bank ^= 1U;
+        blend = 0.0F;
+    }
+    current = grid;
 }
 void DirtyVoxelBricks::mark(const Bounds &b) noexcept {
     for (glm::length_t axis = 0; axis < 3; ++axis) {

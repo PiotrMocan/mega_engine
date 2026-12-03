@@ -161,6 +161,40 @@ int main() {
     settings.gi_extent = 64;
     settings.gi_update_hz = std::numeric_limits<float>::quiet_NaN();
     expect(!valid_lighting_settings(settings), "reject nonfinite update rate");
+    {
+        DirtyVoxelBricks grid;
+        grid.reset({0, 0, 0}, 0.5F);
+        static_cast<void>(grid.take());
+        grid.mark({{10, 6, 2}, {0, 0, 0}});
+        grid.scroll({4, -4, 0});
+        const auto mask = grid.take();
+        for (unsigned i = 0; i < mask.size(); ++i) {
+            const unsigned x = i % 8, y = (i / 8) % 8, z = i / 64;
+            expect(mask[i] == (x == 7 || y == 0 || (x == 1 && y == 2 && z == 0)),
+                   "scroll preserves pending edits and exposes only the incoming slabs");
+        }
+        expect(grid.storage_offset() == (8U | (56U << 6)), "overlap addresses wrap in both directions");
+        grid.scroll({0, 0, 0});
+        expect(grid.storage_offset() == 0 && grid.count() == 120, "reverse scroll restores addressing");
+        grid.scroll({0, 0, 32});
+        expect(grid.storage_offset() == 0 && grid.count() == gi_brick_count, "disjoint teleport rebuilds every brick");
+
+        VoxelProbeHistory history;
+        const glm::vec4 first(-16, -16, -16, 0.5F), next(-12, -20, -16, 0.5F);
+        history.publish(first);
+        history.advance(0.1);
+        expect(history.ready() && history.current == first && history.blend == 1 && history.bank == 0,
+               "first complete cache is immediately visible and stays published during geometry work");
+        history.publish(next);
+        expect(history.previous == first && history.current == next && history.blend == 0 && history.bank == 1,
+               "publication initially shows the old bank in its original world coordinates");
+        history.advance(0.1);
+        history.publish(next);
+        expect(history.blend == 0.5F && history.bank == 1, "relighting does not restart a camera transition");
+        history.advance(0.2);
+        history.publish(first);
+        expect(history.bank == 0 && history.previous == next, "the next relocation reuses the retired bank");
+    }
     DirtyVoxelBricks dirty;
     dirty.reset({0, 0, 0}, 1);
     expect(dirty.count() == 512, "new volume requires complete initialization");

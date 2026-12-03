@@ -33,6 +33,9 @@ layout(set=LIGHTING_SET,binding=LIGHTING_BINDING,std140) uniform Lighting {
     vec4 rainShelters[24];
     vec4 cloudCache;
     vec4 cloudGradient;
+#ifdef VCR_VOXEL_SAMPLING
+    vec4 previousVolumeOriginCell;
+#endif
 } lighting;
 vec3 dynamicSkyBackground(vec3 direction) {
     float elevation=sqrt(clamp(direction.y,0.0,1.0));

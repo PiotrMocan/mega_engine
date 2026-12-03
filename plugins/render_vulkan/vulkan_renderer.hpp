@@ -929,7 +929,7 @@ private:
     DeviceObject<VkDescriptorSetLayout> lighting_layout_{};
     DeviceObject<VkDescriptorPool> lighting_pool_{};
     DeviceObject<VkPipelineLayout> lighting_compute_layout_{};
-    DeviceObject<VkPipeline> voxel_geometry_pipeline_{}, voxel_light_pipeline_{};
+    DeviceObject<VkPipeline> voxel_geometry_pipeline_{}, voxel_light_pipeline_{}, voxel_probe_pipeline_{};
     DeviceObject<VkPipeline> local_light_cluster_pipeline_{};
     DeviceObject<VkImageView> voxel_storage_view_{};
     DeviceObject<VkPipeline> tonemap_pipeline_{};
@@ -948,7 +948,8 @@ private:
     bool subsurface_resources_provisioned_ = false;
     bool subsurface_provision_pending_ = false;
     GpuBuffer voxel_geometry_{}, voxel_triangles_{};
-    GpuTexture voxel_radiance_{};
+    GpuTexture voxel_radiance_{}, voxel_probes_{};
+    VoxelProbeHistory voxel_history_{};
     VkImageLayout voxel_radiance_layout_ = VK_IMAGE_LAYOUT_UNDEFINED;
     DirtyVoxelBricks voxel_dirty_{};
     std::array<std::uint32_t, gi_brick_count> voxel_job_mask_{};
@@ -970,7 +971,7 @@ private:
                   gi_terrain_count_ = 0;
     std::uint64_t gi_scene_revision_ = 0;
     bool gi_provisioned_ = false, voxel_job_active_ = false, voxel_job_start_ = false;
-    bool voxel_ready_ = false, voxel_light_due_ = false, voxel_job_finishes_ = false;
+    bool voxel_light_due_ = false, voxel_job_finishes_ = false;
     bool lighting_shadow_initialized_ = false;
     glm::mat4 lighting_shadow_view_{1};
     double lighting_shadow_hour_ = 0;

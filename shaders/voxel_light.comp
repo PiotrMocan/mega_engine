@@ -3,6 +3,7 @@
 #define LIGHTING_SET 0
 #include "lighting_common.glsl"
 #include "cloud_density.glsl"
+#include "voxel_grid.glsl"
 layout(local_size_x=64) in;
 layout(set=0,binding=2,std430) readonly buffer Voxels {uint voxels[];};
 layout(set=0,binding=6,rgba16f) uniform writeonly image3D radiance;
@@ -17,7 +18,7 @@ float voxelVisibility(ivec3 surface,vec3 normal,vec3 direction) {
     float visibility=1.0;
     for(int step=0;step<192;++step) {
         if(any(lessThan(cell,ivec3(0))) || any(greaterThanEqual(cell,ivec3(64)))) return visibility;
-        uint blocker=voxels[cell.x+64*(cell.y+64*cell.z)];
+        uint blocker=voxels[voxelIndex(cell)];
         visibility*=1.0-float(blocker>>27)/31.0;
         if(visibility<0.01) return 0;
         float nearest=min(boundary.x,min(boundary.y,boundary.z));
@@ -29,7 +30,7 @@ float voxelVisibility(ivec3 surface,vec3 normal,vec3 direction) {
 void main() {
     uint index=gl_GlobalInvocationID.x;
     ivec3 p=ivec3(index%64,(index/64)%64,index/4096);
-    uint packed=voxels[index];
+    uint packed=voxels[voxelIndex(p)];
     if(packed==0) {imageStore(radiance,p,vec4(0));return;}
     vec3 albedo=vec3(packed&31u,(packed>>5)&31u,(packed>>10)&31u)/31.0;
     vec2 oct=vec2((packed>>15)&63u,(packed>>21)&63u)/63.0*2.0-1.0;

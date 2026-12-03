@@ -12,6 +12,14 @@
 namespace vcr {
 namespace {
 constexpr VkFormat radiance_format = VK_FORMAT_R16G16B16A16_SFLOAT;
+constexpr VkExtent3D probe_extent{gi_probe_lobes * gi_probe_resolution, gi_probe_resolution,
+                                  2 * gi_probe_resolution};
+constexpr auto radiance_readers = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+struct VoxelPush {
+    glm::uvec4 batch{};
+    glm::vec4 origin_cell{};
+};
+static_assert(sizeof(VoxelPush) == 32);
 constexpr VkExtent3D cloud_volume_extent{160, 160, 40};
 constexpr unsigned cloud_shadow_size = 512;
 constexpr VkPipelineStageFlags2 compute = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
@@ -113,7 +121,11 @@ void VulkanRenderer::create_lighting_resources() {
         limits.maxComputeWorkGroupInvocations >= 64U &&
         limits.maxComputeWorkGroupSize[0] >= 64U &&
         limits.maxComputeWorkGroupCount[0] >= 4096U &&
-        image_properties.maxExtent.width >= gi_resolution;
+        limits.maxComputeWorkGroupSize[2] >= 4U &&
+        image_properties.maxExtent.width >= probe_extent.width &&
+        image_properties.maxExtent.height >= gi_resolution &&
+        image_properties.maxExtent.depth >= gi_resolution &&
+        image_properties.maxMipLevels >= 7;
     if (lighting_settings_.voxel_gi && !gi_supported) {
         fatal("Voxel GI exceeds compute/storage limits; start with --gi off");
     }
@@ -146,6 +158,8 @@ void VulkanRenderer::create_lighting_resources() {
     voxel_radiance_.create_volume(*context_, gi_provisioned_ ? gi_resolution : 2U,
                                   gi_provisioned_ ? 7U : 1U, radiance_format,
                                   "GI radiance mip volume");
+    voxel_probes_.create_storage_volume(*context_, gi_provisioned_ ? probe_extent : VkExtent3D{2, 2, 2},
+                                        radiance_format, "GI directional probe history");
     VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     view.image = voxel_radiance_.image();
     view.viewType = VK_IMAGE_VIEW_TYPE_3D;
@@ -198,7 +212,7 @@ void VulkanRenderer::create_lighting_descriptor_layout() {
                                      VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
                                      nullptr},
         VkDescriptorSetLayoutBinding{1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
-                                     VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                                     VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         VkDescriptorSetLayoutBinding{2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
                                      VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         VkDescriptorSetLayoutBinding{3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
@@ -221,6 +235,8 @@ void VulkanRenderer::create_lighting_descriptor_layout() {
                                      VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         VkDescriptorSetLayoutBinding{14, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         VkDescriptorSetLayoutBinding{15, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        VkDescriptorSetLayoutBinding{16, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        VkDescriptorSetLayoutBinding{17, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
     };
     const VkDescriptorSetLayoutCreateInfo layout{
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0,
@@ -234,9 +250,9 @@ void VulkanRenderer::create_lighting_descriptor_layout() {
 void VulkanRenderer::create_lighting_pipelines() {
     const std::array sizes{
         VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2},
-        VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6},
+        VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8},
         VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 12U},
-        VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 6},
+        VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 8},
     };
     const VkDescriptorPoolCreateInfo pool{
         VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 2,
@@ -275,16 +291,19 @@ void VulkanRenderer::create_lighting_pipelines() {
             VkDescriptorImageInfo{VK_NULL_HANDLE, voxel_storage_view_.get(),
                                   VK_IMAGE_LAYOUT_GENERAL},
         };
-        std::array<VkWriteDescriptorSet, 13> writes{};
+        std::array<VkWriteDescriptorSet, 15> writes{};
         const std::array cache_images{
             VkDescriptorImageInfo{cloud_shadow_cache_.sampler(), cloud_shadow_cache_.view(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             VkDescriptorImageInfo{VK_NULL_HANDLE, cloud_density_cache_.view(), VK_IMAGE_LAYOUT_GENERAL},
-            VkDescriptorImageInfo{VK_NULL_HANDLE, cloud_shadow_cache_.view(), VK_IMAGE_LAYOUT_GENERAL}};
+            VkDescriptorImageInfo{VK_NULL_HANDLE, cloud_shadow_cache_.view(), VK_IMAGE_LAYOUT_GENERAL},
+            VkDescriptorImageInfo{voxel_probes_.sampler(), voxel_probes_.view(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            VkDescriptorImageInfo{VK_NULL_HANDLE, voxel_probes_.view(), VK_IMAGE_LAYOUT_GENERAL}};
         for (unsigned i = 0; i < cache_images.size(); ++i) {
-            writes[10 + i] = VkWriteDescriptorSet{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            const auto& image = cache_images.at(i);
+            writes.at(10ULL + i) = VkWriteDescriptorSet{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                 .dstSet = frame.lighting_descriptor_set, .dstBinding = 13 + i, .descriptorCount = 1,
-                .descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                .pImageInfo = &cache_images[i]};
+                .descriptorType = image.sampler ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                .pImageInfo = &image};
         }
         const VkDescriptorImageInfo noise_info{cloud_noise_.sampler(), cloud_noise_.view(),
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -314,7 +333,7 @@ void VulkanRenderer::create_lighting_pipelines() {
             context_->device(), static_cast<std::uint32_t>(writes.size()),
             writes.data(), 0, nullptr);
     }
-    const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
+    const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(VoxelPush)};
     const VkPipelineLayoutCreateInfo info{
         VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &layout, 1, &push};
     VK_CHECK(vkCreatePipelineLayout(
@@ -356,6 +375,8 @@ void VulkanRenderer::create_lighting_pipelines() {
     make_compute("cluster_lights.comp.spv", local_light_cluster_pipeline_, "cluster local lights");
     make_compute("cloud_density_bake.comp.spv", cloud_density_bake_, "Bake cloud volume");
     make_compute("cloud_shadow_bake.comp.spv", cloud_shadow_bake_, "Bake cloud shadows");
+    if (gi_provisioned_)
+        make_compute("voxel_probes.comp.spv", voxel_probe_pipeline_, "Integrate GI hemispheres");
 }
 void VulkanRenderer::ensure_gi_triangle_capacity(const std::uint64_t required) {
     if (!gi_provisioned_ || required <= voxel_triangle_capacity_) return;
@@ -488,7 +509,7 @@ void VulkanRenderer::start_voxel_job() {
             low = glm::min(low, p);
             high = glm::max(high, p + glm::vec3(8 * voxel_dirty_.cell()));
         }
-    const Bounds affected{(low + high) * 0.5F, (high - low) * 0.5F};
+    const Bounds affected{(low + high) * 0.5F, (high - low) * 0.5F + voxel_dirty_.cell() * 0.002F};
     const auto bounds = voxel_scene_.world_bounds();
     const auto surfaces = voxel_scene_.surfaces();
     for (std::size_t index = 0; index < bounds.size(); ++index)
@@ -745,6 +766,7 @@ void VulkanRenderer::prepare_lighting(FrameContext &frame, const glm::mat4 &view
     }
     gi_light_elapsed_ += dt;
     gi_geometry_elapsed_ += dt;
+    voxel_history_.advance(dt);
     voxel_batch_.clear();
     voxel_batch_triangles_ = 0;
     voxel_job_finishes_ = false;
@@ -755,14 +777,20 @@ void VulkanRenderer::prepare_lighting(FrameContext &frame, const glm::mat4 &view
         const glm::vec3 camera = glm::vec3(glm::inverse(view)[3]);
         const glm::vec3 center =
             voxel_dirty_.origin() + glm::vec3(lighting_settings_.gi_extent * 0.5F);
-        if (gi_scene_revision_ == 0 || cell != voxel_dirty_.cell() ||
-            glm::any(glm::greaterThan(glm::abs(camera - center),
-                                      glm::vec3(lighting_settings_.gi_extent * 0.25F)))) {
+        const bool reset = gi_scene_revision_ == 0 || cell != voxel_dirty_.cell();
+        // Finish a pending batch and its transition before reusing the older bank.
+        const bool recenter = !voxel_job_active_ && voxel_history_.blend == 1.0F &&
+            glm::any(glm::greaterThan(glm::abs(camera - center), glm::vec3(lighting_settings_.gi_extent * 0.25F)));
+        if ((reset && voxel_history_.blend == 1.0F) || recenter) {
             const auto origin = glm::floor(camera / (8 * cell)) * (8 * cell) -
                                 glm::vec3(lighting_settings_.gi_extent * 0.5F);
-            voxel_dirty_.reset(origin, cell);
-            voxel_job_active_ = false;
-            voxel_ready_ = false;
+            if (reset) {
+                voxel_dirty_.reset(origin, cell);
+                voxel_job_active_ = false;
+            } else {
+                voxel_dirty_.scroll(origin);
+            }
+            gi_geometry_urgent_ = true;
         }
         const bool structural_change = gi_scene_revision_ != editor_scene_revision_;
         if (structural_change) {
@@ -775,7 +803,7 @@ void VulkanRenderer::prepare_lighting(FrameContext &frame, const glm::mat4 &view
         // Coalesce continuous movement at the GI rate. Topology edits and a new
         // camera volume are urgent; an already started batch always makes progress.
         if (!voxel_job_active_ && voxel_dirty_.count() &&
-            (!voxel_ready_ || gi_geometry_urgent_ ||
+            (!voxel_history_.ready() || gi_geometry_urgent_ ||
              gi_geometry_elapsed_ >= 1.0 / lighting_settings_.gi_update_hz))
             start_voxel_job();
         if (voxel_job_active_) {
@@ -815,7 +843,7 @@ void VulkanRenderer::prepare_lighting(FrameContext &frame, const glm::mat4 &view
         voxel_light_due_ =
             voxel_job_finishes_ ||
             (!voxel_job_active_ &&
-             (!voxel_ready_ ||
+             (!voxel_history_.ready() ||
               ((sun_changed || sky_changed || clouds_changed) &&
                gi_light_elapsed_ >= 1.0 / lighting_settings_.gi_update_hz)));
         lighting_statistics_.pending_bricks = static_cast<std::uint32_t>(voxel_dirty_.count());
@@ -830,10 +858,14 @@ void VulkanRenderer::prepare_lighting(FrameContext &frame, const glm::mat4 &view
                                                             gi_dirty_since_)
                       .count();
     }
-    u.volume_origin_cell = glm::vec4(voxel_dirty_.origin(), voxel_dirty_.cell());
-    u.volume_parameters = glm::vec4(lighting_settings_.gi_extent, gi_resolution, 0, 0);
+    if (voxel_light_due_)
+        voxel_history_.publish(glm::vec4(voxel_dirty_.origin(), voxel_dirty_.cell()));
+    u.volume_origin_cell = voxel_history_.current;
+    u.previous_volume_origin_cell = voxel_history_.previous;
+    u.volume_parameters = glm::vec4(u.volume_origin_cell.w * gi_resolution, gi_resolution,
+                                    voxel_history_.bank, voxel_history_.blend);
     u.options = glm::vec4(lighting_settings_.dynamic ? 1 : 0,
-                          lighting_settings_.voxel_gi && (voxel_ready_ || voxel_job_finishes_) &&
+                          lighting_settings_.voxel_gi && voxel_history_.ready() &&
                                   mode_ != RunMode::instancing
                               ? 1
                               : 0,
@@ -957,19 +989,19 @@ void VulkanRenderer::record_voxel_geometry(VkCommandBuffer command, FrameContext
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, voxel_geometry_pipeline_.get());
     vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, lighting_compute_layout_.get(),
                             0, 1, &frame.lighting_descriptor_set, 0, nullptr);
+    VoxelPush push{{0, 0, 0, voxel_dirty_.storage_offset()}, {voxel_dirty_.origin(), voxel_dirty_.cell()}};
     if (voxel_job_start_) {
-        const glm::uvec4 push(0, 0, 0, 0);
         vkCmdPushConstants(command, lighting_compute_layout_.get(), VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                           16, &push);
+                           sizeof(push), &push);
         vkCmdDispatch(command, 4096, 1, 1);
         memory_barrier(command, compute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, compute, storage_rw);
         voxel_job_start_ = false;
     }
     if (voxel_batch_triangles_) {
-        const glm::uvec4 push(1, voxel_batch_triangles_, static_cast<unsigned>(voxel_batch_.size()),
-                              0);
+        push.batch = {1, voxel_batch_triangles_, static_cast<unsigned>(voxel_batch_.size()),
+                      voxel_dirty_.storage_offset()};
         vkCmdPushConstants(command, lighting_compute_layout_.get(), VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                           16, &push);
+                           sizeof(push), &push);
         vkCmdDispatch(command, (voxel_batch_triangles_ + 63) / 64, 1, 1);
     }
     if (voxel_job_finishes_) {
@@ -995,8 +1027,12 @@ void VulkanRenderer::record_voxel_light(VkCommandBuffer command, FrameContext &f
         transition_image(command, voxel_radiance_.image(), VK_IMAGE_ASPECT_COLOR_BIT,
                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-                         VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                         VK_ACCESS_2_TRANSFER_WRITE_BIT, radiance_readers,
                          VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, 0, voxel_radiance_.mip_levels());
+        // Neither bank is sampled until its first complete bake.
+        transition_image(command, voxel_probes_.image(), VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
+                         VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
         voxel_radiance_layout_ = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
     if (!frame.voxel_light_was_updated)
@@ -1004,11 +1040,13 @@ void VulkanRenderer::record_voxel_light(VkCommandBuffer command, FrameContext &f
     memory_barrier(command, compute, storage_rw, compute, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
     transition_image(command, voxel_radiance_.image(), VK_IMAGE_ASPECT_COLOR_BIT,
                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
-                     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                     radiance_readers, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                      compute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, 0, 1);
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, voxel_light_pipeline_.get());
     vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, lighting_compute_layout_.get(),
                             0, 1, &frame.lighting_descriptor_set, 0, nullptr);
+    const glm::uvec4 batch{0, 0, 0, voxel_dirty_.storage_offset()};
+    vkCmdPushConstants(command, lighting_compute_layout_.get(), VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(batch), &batch);
     vkCmdDispatch(command, 4096, 1, 1);
     transition_image(command, voxel_radiance_.image(), VK_IMAGE_ASPECT_COLOR_BIT,
                      VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, compute,
@@ -1016,7 +1054,7 @@ void VulkanRenderer::record_voxel_light(VkCommandBuffer command, FrameContext &f
                      VK_ACCESS_2_TRANSFER_READ_BIT, 0, 1);
     transition_image(command, voxel_radiance_.image(), VK_IMAGE_ASPECT_COLOR_BIT,
                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                     radiance_readers, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                      VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, 1, 6);
     unsigned size = gi_resolution;
     for (unsigned level = 1; level < 7; ++level) {
@@ -1039,8 +1077,20 @@ void VulkanRenderer::record_voxel_light(VkCommandBuffer command, FrameContext &f
                      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                      VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                      VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                     radiance_readers, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                      0, 7);
+    transition_image(command, voxel_probes_.image(), VK_IMAGE_ASPECT_COLOR_BIT,
+                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                     compute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, voxel_probe_pipeline_.get());
+    static_assert(gi_probe_resolution % 4 == 0);
+    constexpr unsigned groups = gi_probe_resolution / 4;
+    vkCmdDispatch(command, groups, groups, groups);
+    transition_image(command, voxel_probes_.image(), VK_IMAGE_ASPECT_COLOR_BIT,
+                     VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, compute,
+                     VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     gi_last_cloud_layer_ = lighting_uniforms_.cloud_layer;
     gi_last_cloud_wind_ = lighting_uniforms_.cloud_wind_shadow;
     gi_last_cloud_variation_ = lighting_uniforms_.cloud_variation;
@@ -1050,7 +1100,6 @@ void VulkanRenderer::record_voxel_light(VkCommandBuffer command, FrameContext &f
     gi_last_sun_color_ = lighting_uniforms_.sun_color;
     gi_last_sky_zenith_ = lighting_uniforms_.sky_zenith;
     gi_last_sky_horizon_ = lighting_uniforms_.sky_horizon;
-    voxel_ready_ = true;
     gi_light_elapsed_ = 0;
     ++lighting_statistics_.radiance_updates;
 }
@@ -1060,6 +1109,7 @@ void VulkanRenderer::destroy_lighting() noexcept {
     local_light_cluster_pipeline_.reset();
     voxel_geometry_pipeline_.reset();
     voxel_light_pipeline_.reset();
+    voxel_probe_pipeline_.reset();
     lighting_compute_layout_.reset();
     lighting_pool_.reset();
     lighting_layout_.reset();
@@ -1071,6 +1121,7 @@ void VulkanRenderer::destroy_lighting() noexcept {
     cloud_shadow_valid_ = false;
     baked_cloud_shape_ = {};
     voxel_radiance_.destroy();
+    voxel_probes_.destroy();
     voxel_geometry_.destroy();
     voxel_triangles_.destroy();
     for (auto &frame : frames_) {
@@ -1089,7 +1140,7 @@ void VulkanRenderer::destroy_lighting() noexcept {
     voxel_batch_.clear();
     voxel_scene_.clear();
     gi_provisioned_ = false;
-    voxel_ready_ = false;
+    voxel_history_ = {};
     voxel_job_active_ = false;
     voxel_radiance_layout_ = VK_IMAGE_LAYOUT_UNDEFINED;
     voxel_triangle_count_ = 0;

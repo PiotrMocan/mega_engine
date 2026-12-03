@@ -4,6 +4,7 @@
 #include "punctual_light.hpp"
 #include <array>
 #include <bitset>
+#include <cstddef>
 #include <cstdint>
 #include <glm/mat4x4.hpp>
 #include <glm/vec4.hpp>
@@ -25,6 +26,8 @@ struct SunState {
 void advance_lighting_clock(LightingSettings &settings, double seconds, bool paused) noexcept;
 inline constexpr unsigned gi_resolution = 64, gi_brick_size = 8, gi_bricks_axis = 8;
 inline constexpr unsigned gi_brick_count = 512;
+inline constexpr unsigned gi_probe_resolution = gi_resolution / 2;
+inline constexpr unsigned gi_probe_lobes = 7; // Six diffuse hemispheres and filtered leaf transmission.
 inline constexpr unsigned gi_max_triangles = 1'000'000;
 inline constexpr unsigned gi_triangle_cache_limit = 16'000'000;
 struct alignas(16) GiTriangle {
@@ -55,7 +58,7 @@ struct alignas(16) LightingUniforms {
     glm::vec4 volume_origin_cell{};
     // dynamic, GI enabled/ready, strength, exposure
     glm::vec4 options{};
-    glm::vec4 volume_parameters{};
+    glm::vec4 volume_parameters{}; // world extent, voxel resolution, current probe bank, blend
     // x: active point/spot light count. Remaining lanes are reserved for the
     // clustered-lighting backend without changing the scene light ABI.
     glm::uvec4 local_light_counts{};
@@ -76,8 +79,10 @@ struct alignas(16) LightingUniforms {
     std::array<TransformRows, 8> rain_shelters{}; // world to unit box
     glm::vec4 cloud_cache{}; // world X/Z center, tile width, reference height for shadows
     glm::vec4 cloud_gradient{}; // normal / width, front offset / width in wind space, strength
+    glm::vec4 previous_volume_origin_cell{}; // Sampled only while a camera relocation blends.
 };
-static_assert(sizeof(LightingUniforms) == 1072);
+static_assert(offsetof(LightingUniforms, previous_volume_origin_cell) == 1072);
+static_assert(sizeof(LightingUniforms) == 1088);
 static_assert(sizeof(GiTriangle) == 48);
 struct LightingStatistics {
     std::uint64_t shadow_passes = 0, shadow_tiles = 0;
@@ -91,6 +96,10 @@ struct LightingStatistics {
 class DirtyVoxelBricks {
   public:
     void reset(glm::vec3 origin, float cell) noexcept;
+    void scroll(glm::vec3 brick_aligned_origin) noexcept;
+    [[nodiscard]] std::uint32_t storage_offset() const noexcept {
+        return offset_.x | (offset_.y << 6U) | (offset_.z << 12U);
+    }
     void mark(const Bounds &bounds) noexcept;
     void mark_all() noexcept { dirty_.set(); }
     [[nodiscard]] std::array<std::uint32_t, gi_brick_count> take() noexcept;
@@ -100,8 +109,18 @@ class DirtyVoxelBricks {
 
   private:
     glm::vec3 origin_{};
+    glm::uvec3 offset_{}; // Physical voxel holding logical cell (0,0,0).
     float cell_ = 1.0F;
     std::bitset<gi_brick_count> dirty_{};
+};
+// A pending geometry batch never changes either published world-to-grid transform.
+struct VoxelProbeHistory {
+    glm::vec4 current{}, previous{};
+    unsigned bank = 0;
+    float blend = 1.0F;
+    [[nodiscard]] bool ready() const noexcept { return current.w > 0.0F; }
+    void advance(double seconds) noexcept;
+    void publish(glm::vec4 grid) noexcept;
 };
 // Stable source identity includes generation and mesh range, never visible draw order.
 struct VoxelSurface {
