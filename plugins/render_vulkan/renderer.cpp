@@ -3864,7 +3864,8 @@ void VulkanRenderer::reset_editor_asset_cache() {
         voxel_job_active_ = false;
         voxel_job_start_ = false;
         voxel_job_finishes_ = false;
-        voxel_history_ = {};
+        voxel_published_grid_ = {};
+        voxel_committed_geometry_ = {};
         voxel_scene_.clear();
         gi_scene_revision_ = 0U;
         lighting_statistics_.mesh_bytes = sizeof(GiTriangle) * voxel_triangle_count_;

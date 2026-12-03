@@ -34,7 +34,7 @@ layout(set=LIGHTING_SET,binding=LIGHTING_BINDING,std140) uniform Lighting {
     vec4 cloudCache;
     vec4 cloudGradient;
 #ifdef VCR_VOXEL_SAMPLING
-    vec4 previousVolumeOriginCell;
+    vec4 giFocus;
 #endif
 } lighting;
 vec3 dynamicSkyBackground(vec3 direction) {

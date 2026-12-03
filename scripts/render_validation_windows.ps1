@@ -560,13 +560,18 @@ for ($startup = 1; $startup -le $Startups; ++$startup) {
             }
             [pscustomobject]@{open=$openLight;closed=$closedLight;no_gi=$noGiLight;night=$nightLight;restoration_identical=$true} |
                 ConvertTo-Json | Set-Content (Join-Path $outputDirectory "$startup-image-check.json")
+            $eyeBefore = (Tool 'debug.get_state').structuredContent.camera.position
             $null=Tool 'input.key' @{key='shift';action='down'}
             $null=Tool 'input.key' @{key='s';action='down'}
             Start-Sleep -Milliseconds 1100
             $null=Tool 'input.key' @{key='s';action='up'}
             $null=Tool 'input.key' @{key='shift';action='up'}
             $recentered=Settled
-            if($recentered.geometry_updates -le $dawn.geometry_updates) {throw 'Camera movement did not rebuild the recentered volume.'}
+            $eyeAfter = (Tool 'debug.get_state').structuredContent.camera.position
+            if ([Math]::Abs($eyeAfter[2] - $eyeBefore[2]) -le 12) { throw 'Camera did not cross the former GI recenter threshold.' }
+            if ($recentered.geometry_updates -ne $dawn.geometry_updates -or $recentered.radiance_updates -ne $dawn.radiance_updates) {
+                throw 'Moving the camera rebuilt indirect lighting in a fully resident room.'
+            }
             $null=Tool 'lighting.set' @{hour=12;cycle=$true;gi=$true}
         }
         $methods = @('off', 'smaa')

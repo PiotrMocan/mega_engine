@@ -949,10 +949,15 @@ private:
     bool subsurface_provision_pending_ = false;
     GpuBuffer voxel_geometry_{}, voxel_triangles_{};
     GpuTexture voxel_radiance_{}, voxel_probes_{};
-    VoxelProbeHistory voxel_history_{};
+    glm::vec4 voxel_published_grid_{};
+    glm::vec4 voxel_committed_geometry_{};
+    std::uint32_t voxel_committed_offset_ = 0;
     VkImageLayout voxel_radiance_layout_ = VK_IMAGE_LAYOUT_UNDEFINED;
     DirtyVoxelBricks voxel_dirty_{};
+    DirtyVoxelBricks voxel_job_region_{};
     std::array<std::uint32_t, gi_brick_count> voxel_job_mask_{};
+    glm::uvec2 voxel_job_bounds_{};
+    std::vector<Bounds> voxel_cluster_bounds_{};
     std::vector<GiJob> voxel_jobs_{}, voxel_batch_{};
     struct LocalLightBinding { SceneNodeId id; std::size_t slot; };
     std::vector<LocalLightBinding> local_light_bindings_{};

@@ -1,8 +1,10 @@
 #include "lighting.hpp"
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <glm/gtc/matrix_transform.hpp>
+#include <limits>
 #include <tuple>
 
 namespace vcr {
@@ -38,8 +40,14 @@ void DirtyVoxelBricks::reset(glm::vec3 origin, float cell) noexcept {
     origin_ = origin;
     cell_ = cell;
     offset_ = {};
-    dirty_.set();
+    mark_all();
 }
+namespace {
+constexpr std::size_t brick_row(std::size_t y, std::size_t z) noexcept {
+    assert(y < gi_bricks_axis && z < gi_bricks_axis);
+    return z * gi_bricks_axis + y;
+}
+} // namespace
 void DirtyVoxelBricks::scroll(glm::vec3 origin) noexcept {
     const glm::vec3 steps = (origin - origin_) / (gi_brick_size * cell_);
     const glm::vec3 rounded{std::round(steps.x), std::round(steps.y), std::round(steps.z)};
@@ -51,63 +59,67 @@ void DirtyVoxelBricks::scroll(glm::vec3 origin) noexcept {
         return;
     }
     const glm::ivec3 shift(rounded);
-    const auto old = dirty_;
-    for (unsigned i = 0; i < gi_brick_count; ++i) {
-        const glm::ivec3 p = glm::ivec3(i % 8, (i / 8) % 8, i / 64) + shift;
-        const bool outside = glm::any(glm::lessThan(p, glm::ivec3(0))) ||
-                             glm::any(glm::greaterThanEqual(p, glm::ivec3(gi_bricks_axis)));
-        bool needs_update = outside;
-        if (!outside) {
-            const glm::uvec3 source(p);
-            constexpr std::size_t row_stride = gi_bricks_axis;
-            const std::size_t row = source.z * row_stride + source.y;
-            needs_update = old.test(row * gi_bricks_axis + source.x);
+    const auto old = rows_;
+    count_ = 0;
+    for (int z = 0; z < static_cast<int>(gi_bricks_axis); ++z) {
+        const int old_z = z + shift.z;
+        for (int y = 0; y < static_cast<int>(gi_bricks_axis); ++y) {
+            const int old_y = y + shift.y;
+            unsigned mask = 0xffffU;
+            if (old_z >= 0 && old_z < 16 && old_y >= 0 && old_y < 16) {
+                const unsigned source = old[brick_row(static_cast<unsigned>(old_y), static_cast<unsigned>(old_z))];
+                // Shift clean bits: uncovered X columns automatically remain dirty.
+                const unsigned clean = (~source) & 0xffffU;
+                mask = ~(shift.x < 0 ? clean << -shift.x : clean >> shift.x) & 0xffffU;
+            }
+            rows_[brick_row(static_cast<unsigned>(y), static_cast<unsigned>(z))] = static_cast<std::uint16_t>(mask);
+            count_ += static_cast<unsigned>(std::popcount(mask));
         }
-        dirty_.set(i, needs_update);
     }
-    offset_ = (offset_ + glm::uvec3(shift) * gi_brick_size) & (gi_resolution - 1U);
+    offset_ = (offset_ + glm::uvec3(shift) * gi_brick_size) & (gi_geometry_resolution - 1U);
     origin_ = origin;
 }
-void VoxelProbeHistory::advance(double seconds) noexcept {
-    constexpr double transition_seconds = 0.2;
-    blend = static_cast<float>(std::min(1.0, blend + seconds / transition_seconds));
-}
-void VoxelProbeHistory::publish(glm::vec4 grid) noexcept {
-    if (grid == current) return; // A sun or geometry refresh writes the same bank.
-    if (ready()) {
-        previous = current;
-        bank ^= 1U;
-        blend = 0.0F;
-    }
-    current = grid;
-}
-void DirtyVoxelBricks::mark(const Bounds &b) noexcept {
+namespace {
+struct BrickRange {
+    unsigned columns{}, first_y{}, end_y{}, first_z{}, end_z{};
+};
+BrickRange brick_range(const Bounds &b, glm::vec3 origin, float cell) noexcept {
     for (glm::length_t axis = 0; axis < 3; ++axis) {
-        if (!std::isfinite(b.center[axis]) || !std::isfinite(b.extent[axis])) {
-            dirty_.set(); // Conservative invalidation; never convert NaN to an index.
-            return;
+        if (!std::isfinite(b.center[axis]) || !std::isfinite(b.extent[axis]))
+            return {0xffffU, 0, gi_bricks_axis, 0, gi_bricks_axis};
+    }
+    const auto lo = (b.center - b.extent - origin - cell * 0.002F) / (cell * gi_brick_size);
+    const auto hi = (b.center + b.extent - origin + cell * 0.002F) / (cell * gi_brick_size);
+    if (glm::any(glm::lessThan(hi, glm::vec3(0))) ||
+        glm::any(glm::greaterThanEqual(lo, glm::vec3(gi_bricks_axis)))) return {};
+    const auto first = glm::uvec3(glm::clamp(lo, glm::vec3(0), glm::vec3(gi_bricks_axis - 1)));
+    const auto last = glm::uvec3(glm::clamp(hi, glm::vec3(0), glm::vec3(gi_bricks_axis - 1)));
+    return {(2U << last.x) - (1U << first.x), first.y, last.y + 1, first.z, last.z + 1};
+}
+} // namespace
+void DirtyVoxelBricks::mark(const Bounds &b) noexcept {
+    const auto range = brick_range(b, origin_, cell_);
+    for (unsigned z = range.first_z; z < range.end_z; ++z) {
+        for (unsigned y = range.first_y; y < range.end_y; ++y) {
+            auto &row = rows_[brick_row(y, z)];
+            count_ += static_cast<unsigned>(std::popcount(range.columns & ~static_cast<unsigned>(row)));
+            row |= static_cast<std::uint16_t>(range.columns);
         }
     }
-    const glm::vec3 lo =
-        (b.center - b.extent - origin_ - glm::vec3(cell_ * 0.002F)) / (cell_ * gi_brick_size);
-    const glm::vec3 hi =
-        (b.center + b.extent - origin_ + glm::vec3(cell_ * 0.002F)) / (cell_ * gi_brick_size);
-    if (glm::any(glm::lessThan(hi, glm::vec3(0))) ||
-        glm::any(glm::greaterThanEqual(lo, glm::vec3(8))))
-        return;
-    const auto first = glm::ivec3(glm::clamp(glm::floor(lo), glm::vec3(0), glm::vec3(7)));
-    const auto last = glm::ivec3(glm::clamp(glm::floor(hi), glm::vec3(0), glm::vec3(7)));
-    for (int z = first.z; z <= last.z; ++z)
-        for (int y = first.y; y <= last.y; ++y)
-            for (int x = first.x; x <= last.x; ++x)
-                dirty_.set(static_cast<std::size_t>(x) +
-                           8 * (static_cast<std::size_t>(y) + 8 * static_cast<std::size_t>(z)));
+}
+bool DirtyVoxelBricks::intersects_dirty(const Bounds &b) const noexcept {
+    const auto range = brick_range(b, origin_, cell_);
+    for (unsigned z = range.first_z; z < range.end_z; ++z)
+        for (unsigned y = range.first_y; y < range.end_y; ++y)
+            if ((rows_[brick_row(y, z)] & range.columns) != 0) return true;
+    return false;
 }
 std::array<std::uint32_t, gi_brick_count> DirtyVoxelBricks::take() noexcept {
     std::array<std::uint32_t, gi_brick_count> result{};
     for (std::size_t i = 0; i < result.size(); ++i)
-        result[i] = dirty_[i] ? 1U : 0U;
-    dirty_.reset();
+        result[i] = (rows_[i / gi_bricks_axis] >> (i % gi_bricks_axis)) & 1U;
+    rows_.fill(0);
+    count_ = 0;
     return result;
 }
 void VoxelSceneTracker::reserve() {
@@ -150,8 +162,23 @@ void VoxelSceneTracker::finish_snapshot(DirtyVoxelBricks &dirty) {
     }
     current_.swap(next_);
     world_bounds_.clear();
-    for (const auto &surface : current_)
-        world_bounds_.push_back(surface.world_bounds());
+    coverage_min_ = glm::vec3(std::numeric_limits<float>::max());
+    coverage_max_ = -coverage_min_;
+    for (const auto &surface : current_) {
+        const Bounds b = surface.world_bounds();
+        world_bounds_.push_back(b);
+        coverage_min_ = glm::min(coverage_min_, b.center - b.extent);
+        coverage_max_ = glm::max(coverage_max_, b.center + b.extent);
+    }
+}
+glm::vec3 VoxelSceneTracker::grid_center(glm::vec3 eye, float cell) const noexcept {
+    if (world_bounds_.empty()) return eye;
+    // Padding for cone filtering plus half a brick for snapping. Short axes
+    // remain anchored to the geometry even when it is viewed from far away.
+    const float interior = (gi_resolution * 0.5F - gi_brick_size * 1.5F) * cell;
+    const glm::vec3 middle = coverage_min_ * 0.5F + coverage_max_ * 0.5F;
+    return glm::clamp(eye, glm::min(middle, coverage_min_ + interior),
+                           glm::max(middle, coverage_max_ - interior));
 }
 void VoxelSceneTracker::set_transform(SceneNodeId id, TransformRows transform,
                                       DirtyVoxelBricks &dirty) noexcept {
@@ -164,6 +191,8 @@ void VoxelSceneTracker::set_transform(SceneNodeId id, TransformRows transform,
             dirty.mark(bounds);
             it->transform = transform;
             bounds = it->world_bounds();
+            coverage_min_ = glm::min(coverage_min_, bounds.center - bounds.extent);
+            coverage_max_ = glm::max(coverage_max_, bounds.center + bounds.extent);
             dirty.mark(bounds);
         }
 }
