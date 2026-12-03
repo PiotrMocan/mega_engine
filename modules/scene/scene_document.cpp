@@ -192,6 +192,7 @@ SceneDocument::SceneDocument() {
     slots_.reserve(max_scene_nodes);
     free_indices_.reserve(max_scene_nodes);
     traversal_scratch_.reserve(max_scene_nodes);
+    render_water_.reserve(max_inland_waters + 1);
 }
 
 SceneNodeId SceneDocument::create_node(
@@ -247,6 +248,7 @@ SceneNodeId SceneDocument::create_node_with_uuid(
     slot.value = SceneNode{
         .name = std::move(name),
         .asset_path = {},
+        .ocean = water_preset(water_kind(kind).value_or(WaterKind::ocean)),
         .kind = kind,
     };
     slot.world_matrix = glm::mat4(1.0F);
@@ -1309,6 +1311,8 @@ SceneRenderView SceneDocument::build_render_view(
     light_output.clear();
     render_cube_ids_.clear();
     render_effects_.clear();
+    render_water_.clear();
+    render_ocean_id_ = first_ocean_id_ = {};
     render_cube_ids_.reserve(max_scene_nodes);
     SceneNodeId ground_id{};
     SceneGpuInstance ground{};
@@ -1361,6 +1365,7 @@ SceneRenderView SceneDocument::build_render_view(
         }
         const auto &world_matrix = slot.world_matrix;
         const bool world_visible = slot.world_visible;
+        if (!first_ocean_id_ && slot.value.kind == SceneNodeKind::ocean) first_ocean_id_ = id_for_index(index);
 
         if (world_visible) {
             if ((slot.value.kind == SceneNodeKind::particle_emitter || slot.value.kind == SceneNodeKind::projected_decal) &&
@@ -1374,6 +1379,23 @@ SceneRenderView SceneDocument::build_render_view(
                 ocean_visible = true;
                 ocean_height = world_matrix[3].y;
                 ocean = slot.value.ocean;
+                render_ocean_id_ = id_for_index(index);
+            }
+            if (const auto kind = water_kind(slot.value.kind); kind && *kind != WaterKind::ocean &&
+                render_water_.size() <= max_inland_waters && valid_ocean_settings(slot.value.ocean)) {
+                const auto& w = slot.value.ocean;
+                const glm::vec3 across = glm::vec3(world_matrix[0]) * (0.5F * w.width);
+                glm::vec3 along = glm::vec3(world_matrix[2]) * (0.5F * w.length);
+                if (*kind == WaterKind::lake) along.y = 0.0F;
+                const float area = across.x * along.z - across.z * along.x;
+                if (std::isfinite(area) && std::abs(area) > 1e-6F && std::isfinite(along.y)) {
+                    const float heading = glm::radians(w.wave_direction_degrees);
+                    render_water_.push_back({{glm::vec3(world_matrix[3]), w.flow_speed},
+                        {across.x, 0.0F, across.z, static_cast<float>(*kind)}, {along, w.bend},
+                        {w.color[0], w.color[1], w.color[2], w.depth},
+                        {w.wave_height, w.wave_length, w.wave_speed, w.foam},
+                        {w.transparency, w.sound_volume, std::cos(heading), std::sin(heading)}});
+                }
             }
             terrain_visible =
                 terrain_visible ||
@@ -1468,6 +1490,7 @@ SceneRenderView SceneDocument::build_render_view(
         .ocean_visible = ocean_visible,
         .ocean_height = ocean_height,
         .ocean = ocean,
+        .inland_waters = render_water_,
         .effects = render_effects_,
         .local_lights_overflow = local_lights_overflow,
         .vegetation_overflow = vegetation_overflow,
@@ -1794,6 +1817,9 @@ std::string_view to_string(const SceneNodeKind kind) noexcept {
     case SceneNodeKind::particle_emitter: return "Particle emitter";
     case SceneNodeKind::projected_decal: return "Projected decal";
     case SceneNodeKind::ocean: return "Ocean";
+    case SceneNodeKind::lake: return "Lake";
+    case SceneNodeKind::river: return "River";
+    case SceneNodeKind::stream: return "Stream";
     }
     return "Unknown";
 }

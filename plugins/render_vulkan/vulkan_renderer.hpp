@@ -12,6 +12,7 @@
 #include "fsr3_upscaler.hpp"
 #include "exposure.hpp"
 #include "fog.hpp"
+#include "ocean_spectrum.hpp"
 #include "thunderstorm.hpp"
 #include "color_grading.hpp"
 #include "subsurface.hpp"
@@ -294,7 +295,7 @@ public:
         bloom_enabled_ = enabled;
         return true;
     }
-    void reset_weather(const WeatherSettings& weather) noexcept { weather_.reset(weather); thunderstorm_.reset(); }
+    void reset_weather(const WeatherSettings& weather) noexcept { weather_.reset(weather); ocean_time_seconds_ = ocean_phase_seconds_ = 0; ocean_spectra_ = {}; thunderstorm_.reset(); }
     void set_weather_paused(bool paused) noexcept {
         if (paused && !weather_.paused()) thunderstorm_.reset();
         weather_.set_paused(paused);
@@ -302,6 +303,8 @@ public:
     Thunderstorm& thunderstorm() noexcept { return thunderstorm_; }
     const Thunderstorm& thunderstorm() const noexcept { return thunderstorm_; }
     const StormSettings& current_storm() const noexcept { return weather_.storm(); }
+    void set_ocean_surface(const OceanSettings& ocean) noexcept;
+    [[nodiscard]] WaterSoundMix water_sound(glm::vec3 listener) const noexcept;
     const WeatherSystem& weather() const noexcept { return weather_; }
     bool rain_active() const noexcept { return fog_supported_ && mode_ != RunMode::instancing && weather_.rainfall() > 0; }
     bool rain_sheltered() const noexcept { return rain_sheltered_; }
@@ -1016,7 +1019,11 @@ private:
     DeviceObject<VkPipeline> aa_terrain_pipeline_{};
     DeviceObject<VkPipeline> aa_sky_pipeline_{};
     std::filesystem::path ocean_shader_directory_{};
-    DeviceObject<VkPipeline> ocean_pipeline_{}, aa_ocean_pipeline_{};
+    struct WaterPipelines {
+        DeviceObject<VkPipeline> ocean{}, inland{};
+        void reset() noexcept { ocean.reset(); inland.reset(); }
+    };
+    WaterPipelines ocean_pipeline_{}, aa_ocean_pipeline_{};
     // Spatial AA needs only HDR color; temporal AA additionally writes motion
     // and depth. Prewarm both paths so switching methods does not compile.
     struct SpatialPipelines {
@@ -1026,7 +1033,7 @@ private:
         DeviceObject<VkPipeline> tessellated_models{};
         DeviceObject<VkPipeline> terrain{};
         DeviceObject<VkPipeline> sky{};
-        DeviceObject<VkPipeline> ocean{};
+        WaterPipelines ocean{};
     } smaa_geometry_{};
     // All variants are prewarmed and retire with the other swapchain pipelines.
     // Depth-only variants use the exact corresponding color-pass vertex module.
@@ -1144,7 +1151,8 @@ private:
     bool temporal_history_valid_ = false;
     float fsr_frame_time_ms_ = 16.6667F;
     std::chrono::steady_clock::time_point last_frame_time_{};
-    double ocean_time_seconds_ = 0.0;
+    double ocean_time_seconds_ = 0.0, ocean_phase_seconds_ = 0.0;
+    std::array<OceanSpectrum, 2> ocean_spectra_{};
     double surface_time_seconds_ = 0.0;
     double gpu_grass_elapsed_seconds_ = 0.0;
     float gpu_grass_wind_seconds_ = 0.0F;
@@ -1365,6 +1373,8 @@ private:
     bool editor_ocean_visible_ = false;
     float editor_ocean_height_ = 0.0F;
     OceanSettings editor_ocean_{};
+    std::array<SceneWaterBody, max_inland_waters> inland_waters_{};
+    std::uint32_t inland_water_count_ = 0;
     bool authored_scene_enabled_ = false;
     bool editor_output_enabled_ = false;
     GpuTexture game_ui_atlas_{};

@@ -1795,6 +1795,19 @@ int main() {
                 !hidden.sky_visible &&
                 !hidden.sun_visible && !hidden.ocean_visible,
             "hidden parent suppresses renderable descendants");
+        const auto lake = scene.create_node("Lake", vcr::SceneNodeKind::lake);
+        const auto river = scene.create_node("River", vcr::SceneNodeKind::river);
+        const auto stream = scene.create_node("Stream", vcr::SceneNodeKind::stream);
+        scene.node(river)->get().transform.rotation_degrees.x = 8.0F;
+        const auto water = scene.build_render_view(instances, models, lights);
+        expect(!water.ocean_visible && water.inland_waters.size() == 3 &&
+               water.inland_waters[0].origin_flow.w == 0 && water.inland_waters[1].along_bend.y < 0 &&
+               water.inland_waters[2].origin_flow.w > 0 &&
+               scene.node(lake)->get().ocean.width > scene.node(stream)->get().ocean.width,
+               "finite lake, downhill river and flowing stream coexist without an ocean");
+        scene.node(stream)->get().visible = false;
+        expect(scene.build_render_view(instances, models, lights).inland_waters.size() == 2,
+               "hidden water bodies leave the render and sound snapshot");
     }
 
     {
@@ -2227,6 +2240,12 @@ int main() {
             .depth = 8.0F,
             .transparency = 0.75F,
             .shore_reflections = 0.85F,
+            .foam = 0.71F,
+            .sound_volume = 0.63F,
+            .sound_wash = 0.2F,
+            .sound_breakers = 1.7F,
+            .wave_variation = 0.42F,
+            .auto_wave_variation = false,
         };
         source_scene.node(scene_ocean)->get().ocean = authored_ocean;
         if (auto cube = source_scene.node(scene_cube)) {
@@ -2375,9 +2394,13 @@ int main() {
                  nlohmann::json{{"wave_length", 0.0}},
                  nlohmann::json{{"wave_length", 201.0}},
                  nlohmann::json{{"wave_direction_degrees", 361.0}},
+                 nlohmann::json{{"wave_variation", 1.01}},
+                 nlohmann::json{{"auto_wave_variation", 1}},
                  nlohmann::json{{"depth", -1.0}},
                  nlohmann::json{{"depth", 1e100}},
                  nlohmann::json{{"transparency", 1.1}},
+                 nlohmann::json{{"foam", 1.1}},
+                 nlohmann::json{{"sound_volume", -0.01}},
                  nlohmann::json{{"shore_reflections", -0.1}},
                  nlohmann::json{{"shore_reflections", 1.1}},
                  nlohmann::json{{"transparency", true}},
@@ -2392,6 +2415,21 @@ int main() {
                    "invalid ocean JSON is rejected without replacing the current scene");
         }
         {
+            auto local = valid_material_scene;
+            local["nodes"][5]["kind"] = "stream";
+            local["nodes"][5].erase("ocean");
+            local["nodes"][5]["water"] = {{"sound_volume",0.23}, {"bend",-0.8}, {"flow_speed",2.1}};
+            { std::ofstream output(invalid_material_file); output << local; }
+            vcr::SceneDocument stream_scene;
+            std::vector<vcr::SceneNodeRecord> water_records;
+            expect(vcr::load_scene_file(invalid_material_file,stream_scene,error) &&
+                   vcr::save_scene_file(stream_scene,invalid_material_file,error) &&
+                   vcr::load_scene_file(invalid_material_file,stream_scene,error), "stream scene round-trips");
+            stream_scene.build_node_records(water_records);
+            expect(water_records.size() == 6 && water_records[5].value.ocean.sound_volume == 0.23F &&
+                   water_records[5].value.ocean.bend == -0.8F &&
+                   water_records[5].value.ocean.width == vcr::water_preset(vcr::WaterKind::stream).width,
+                   "flow shape, sound and omitted stream defaults persist");
             auto legacy = valid_material_scene;
             legacy["nodes"][5].erase("ocean");
             { std::ofstream output(invalid_material_file); output << legacy; }

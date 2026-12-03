@@ -196,6 +196,6 @@ Keep GLSL in the project's source tree. Compile the four fragment modules into `
 | ocean_sss.frag.spv | VCR_SSS_OUTPUT=1 |
 | ocean_aa_sss.frag.spv | VCR_SSS_TEMPORAL=1, VCR_SSS_OUTPUT=1 |
 
-Use the built-in `shaders/ocean.frag` as the interface reference. Preserve the fullscreen vertex input, descriptor bindings, std140 frame layout, reverse-Z depth and outputs for each permutation. The stock shader demonstrates water transparency, motion vectors and subsurface attachments. Compile with glslangValidator targeting Vulkan 1.3 and SPIR-V 1.5, then run spirv-val against Vulkan 1.3. Project Manager Ship checks all four declared files and copies the binaries to the same relative directory.
+Use the built-in `shaders/ocean.frag` as the interface reference. Preserve the fullscreen vertex input, descriptor bindings, std140 frame layout, reverse-Z depth and outputs for each permutation. The stock shader demonstrates water transparency, motion vectors and subsurface attachments. The project override applies to the global ocean. Lakes, rivers and streams use the built-in finite-surface shaders. The weather sea state and the authored ocean sound volume also drive the stock audio mixer. Compile with glslangValidator targeting Vulkan 1.3 and SPIR-V 1.5, then run spirv-val against Vulkan 1.3. Project Manager Ship checks all four declared files and copies the binaries to the same relative directory.
 
 Set `"temporal_anti_aliasing": true` to start a project in native-resolution SMAA T2x. An explicit command-line AA selection takes precedence.

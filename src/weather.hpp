@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ocean_settings.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -50,6 +52,7 @@ struct WeatherSettings {
     float transition_seconds = 0.0F;
     StormSettings storm{};
     RainSettings rain{};
+    float sea_state = default_sea_state;
     friend bool operator==(const WeatherSettings&, const WeatherSettings&) = default;
 };
 
@@ -58,7 +61,7 @@ inline bool valid_weather(const WeatherSettings& weather) noexcept {
     const auto within = [](float x, float lo, float hi) { return x >= lo && x <= hi; };
     const auto& s = weather.storm;
     const auto& r = weather.rain;
-    return within(r.intensity, 0, 1) && within(r.fall_speed, 1, 20) &&
+    return within(weather.sea_state, 0, 1) && within(r.intensity, 0, 1) && within(r.fall_speed, 1, 20) &&
         within(r.splashes, 0, 1) && within(r.volume, 0, 1) &&
         within(s.rain_buildup, 0, 1) && within(s.interval_seconds, 2, 120) &&
         within(s.flash_strength, 0, 1) && within(s.thunder_volume, 0, 1) &&
@@ -82,6 +85,8 @@ public:
     [[nodiscard]] double rain_x() const noexcept { return rain_x_; }
     [[nodiscard]] double rain_z() const noexcept { return rain_z_; }
     [[nodiscard]] double rain_fall() const noexcept { return rain_fall_; }
+    [[nodiscard]] float sea_state() const noexcept { return sea_state_; }
+    [[nodiscard]] double water_clock() const noexcept { return water_clock_; }
     [[nodiscard]] double rain_clock() const noexcept { return rain_clock_; }
     [[nodiscard]] double offset_x() const noexcept { return offset_x_; }
     [[nodiscard]] double offset_z() const noexcept { return offset_z_; }
@@ -94,6 +99,8 @@ public:
     void reset(const WeatherSettings& settings) noexcept {
         if (!valid_weather(settings)) return;
         target_ = settings;
+        start_sea_state_ = sea_state_ = settings.sea_state;
+        water_clock_ = 0;
         current_ = start_ = settings.clouds;
         storm_ = start_storm_ = settings.storm;
         rain_ = start_rain_ = settings.rain;
@@ -105,22 +112,25 @@ public:
     void set(const WeatherSettings& settings) noexcept {
         if (settings == target_ || !valid_weather(settings)) return;
         start_ = current_;
+        start_sea_state_ = sea_state_;
         start_storm_ = storm_;
         start_rain_ = rain_;
         storm_.enabled = settings.storm.enabled;
         target_ = settings;
         // An edit to a paused preview is visible immediately at the frozen wind offset.
         remaining_ = paused_ ? 0.0 : settings.transition_seconds;
-        if (remaining_ == 0) { current_ = settings.clouds; storm_ = settings.storm; rain_ = settings.rain; }
+        if (remaining_ == 0) { sea_state_ = settings.sea_state; current_ = settings.clouds; storm_ = settings.storm; rain_ = settings.rain; }
     }
 
     void advance(double dt) noexcept {
         if (paused_ || !(dt > 0) || !std::isfinite(dt)) return;
+        water_clock_ += dt;
         if (remaining_ > 0) {
             remaining_ = std::max(0.0, remaining_ - dt);
             const auto& end = target_.clouds;
             const float t = 1.0F - static_cast<float>(remaining_ / target_.transition_seconds);
             const float u = t * t * (3.0F - 2.0F * t);
+            sea_state_ = std::lerp(start_sea_state_, target_.sea_state, u);
             current_ = end;
             const auto& s = target_.storm;
             storm_ = s;
@@ -186,6 +196,8 @@ private:
     WeatherSettings target_{};
     StormSettings storm_{}, start_storm_{};
     RainSettings rain_{}, start_rain_{};
+    float sea_state_ = default_sea_state, start_sea_state_ = default_sea_state;
+    double water_clock_ = 0;
     float wetness_ = 0;
     double rain_x_ = 0, rain_z_ = 0, rain_fall_ = 0, rain_clock_ = 0;
     CloudSettings start_{}, current_{};

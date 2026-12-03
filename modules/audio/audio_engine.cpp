@@ -301,6 +301,7 @@ enum class MixerCommandKind : std::uint8_t {
     start_voice,
     start_thunder,
     set_rain,
+    set_water,
     stop_voice,
     fade_voice,
     update_voice,
@@ -324,6 +325,7 @@ struct MixerCommand final {
     AudioListenerState listener{};
     AudioSpatialParams spatial{};
     AudioReverbState reverb{};
+    WaterSoundMix water{};
 };
 
 struct RainMix {
@@ -389,6 +391,15 @@ struct AudioEngineState {
     std::uint32_t last_thunder_take = thunder_take_count; // host thread only
     std::vector<float> rain_pcm; // two immutable interleaved stereo loops
     RainMix host_rain{}, mixer_rain{};
+    glm::vec3 host_listener_position{};
+    WaterSoundMix host_water{}, mixer_water{}, water_gain{};
+    bool host_water_preview = false, mixer_water_preview = false;
+    struct WaterChannel {
+        std::uint32_t rng;
+        float bass = 0, middle = 0, high = 0;
+        float bubble = 0, velocity = 0, frequency = 0;
+    };
+    std::array<WaterChannel,2> water_channels{{{0x3248c9e1U}, {0xb973021dU}}};
     double rain_cursor = 0;
     float drizzle_gain = 0, downpour_gain = 0, rain_cover = 0;
     std::array<float, 2> rain_low{};
@@ -532,11 +543,16 @@ struct AudioEngineState {
             case MixerCommandKind::set_gameplay_paused:
                 mixer_gameplay_paused = cmd.flag_a;
                 break;
+            case MixerCommandKind::set_water:
+                mixer_water = cmd.water;
+                mixer_water_preview = cmd.flag_a;
+                break;
             case MixerCommandKind::set_rain:
                 mixer_rain = {cmd.value_a, cmd.value_b, cmd.flag_a, cmd.flag_b};
                 break;
             case MixerCommandKind::stop_gameplay_voices: {
                 if (!mixer_rain.preview) mixer_rain = {};
+                if (!mixer_water_preview) mixer_water = {};
                 const float fade_frames = std::max(cmd.fade_seconds * sr, 0.0F);
                 for (std::size_t i = 0U; i < max_voices; ++i) {
                     MixerVoice& v = mixer_voices[i];
@@ -558,6 +574,7 @@ struct AudioEngineState {
                 break;
             }
             case MixerCommandKind::stop_all_voices:
+                mixer_water = water_gain = {};
                 mixer_rain = {};
                 drizzle_gain = downpour_gain = rain_cover = 0;
                 rain_low = {};
@@ -1039,6 +1056,52 @@ struct AudioEngineState {
                 ++bus_voice_counts[bus_idx];
                 ++total_active_voices;
             }
+        }
+
+        // Filtered, decorrelated stereo water beds. The host supplies the swell
+        // envelope at the listener; the audio callback smooths level changes.
+        if ((!mixer_gameplay_paused || mixer_water_preview) &&
+            (mixer_water != WaterSoundMix{} || water_gain != WaterSoundMix{})) {
+            auto& sfx = bus_buffers[static_cast<std::size_t>(AudioBusId::sfx)];
+            const auto pole = [sr](float hz) { return -std::expm1(-6.2831853F*hz/sr); };
+            const float bass = pole(115), middle = pole(820), high = pole(4200);
+            const float smooth = -std::expm1(-1.0F/(0.055F*sr));
+            const float decay = std::exp(-35.0F/sr);
+            const auto follow = [smooth](float& gain, float target) {
+                gain += smooth * (target - gain);
+                if (target == 0 && gain < 0.00002F) gain = 0;
+            };
+            for (std::size_t f = 0; f < frames; ++f) {
+                follow(water_gain.wash,mixer_water.wash);
+                follow(water_gain.breakers,mixer_water.breakers);
+                follow(water_gain.current,mixer_water.current);
+                follow(water_gain.brook,mixer_water.brook);
+                for (std::size_t ch = 0; ch < 2; ++ch) {
+                    auto& s = water_channels[ch];
+                    s.rng ^= s.rng << 13; s.rng ^= s.rng >> 17; s.rng ^= s.rng << 5;
+                    const float white = static_cast<float>(s.rng >> 8) * (2.0F/16777216.0F) - 1.0F;
+                    s.bass += bass*(white-s.bass);
+                    s.middle += middle*(white-s.middle);
+                    s.high += high*(white-s.high);
+                    // Sparse, damped bubble resonances break up the continuous stream hiss.
+                    if (water_gain.brook > 0 && (s.rng & 0xffffU) < 65536.0F*28.0F/sr) {
+                        s.bubble = 0.22F;
+                        s.velocity = 0;
+                        s.frequency = std::min(0.9F, (2800.0F+5300.0F*std::abs(white))/sr);
+                    }
+                    s.velocity = (s.velocity - s.frequency*s.bubble)*decay;
+                    s.bubble = (s.bubble + s.frequency*s.velocity)*decay;
+                    if (std::abs(s.bubble)+std::abs(s.velocity) < 1e-10F) s.bubble = s.velocity = 0;
+                    const float wash = 1.55F*s.bass + 0.35F*s.middle;
+                    const float breakers = 1.35F*s.bass + 0.7F*s.high;
+                    const float current = 0.92F*s.bass + 0.72F*s.middle + 0.105F*(s.high-s.middle);
+                    const float brook = 1.45F*s.bubble + 0.46F*(s.high-s.middle);
+                    sfx[2*f+ch] += listener_vol * (water_gain.wash*wash + water_gain.breakers*breakers +
+                        water_gain.current*current + water_gain.brook*brook);
+                }
+            }
+            ++bus_voice_counts[static_cast<std::size_t>(AudioBusId::sfx)];
+            ++total_active_voices;
         }
 
         if ((!mixer_gameplay_paused || mixer_rain.preview) &&
@@ -1637,7 +1700,10 @@ void AudioEngine::stop_gameplay_audio(const float fade_out_seconds) noexcept {
     if (state_->push_command(MixerCommand{
         .kind = MixerCommandKind::stop_gameplay_voices,
         .fade_seconds = std::clamp(sanitize_finite(fade_out_seconds, 0.03F), 0.0F, 5.0F),
-    }) && !state_->host_rain.preview) state_->host_rain = {};
+    })) {
+        if (!state_->host_rain.preview) state_->host_rain = {};
+        if (!state_->host_water_preview) state_->host_water = {};
+    }
 }
 
 void AudioEngine::stop_all_audio() noexcept {
@@ -1652,7 +1718,7 @@ void AudioEngine::stop_all_audio() noexcept {
     state_->preview_path.clear();
     if (state_->push_command(MixerCommand{
         .kind = MixerCommandKind::stop_all_voices,
-    })) state_->host_rain = {};
+    })) { state_->host_rain = {}; state_->host_water = {}; }
 }
 
 AudioVoiceHandle AudioEngine::play_asset(
@@ -1879,6 +1945,22 @@ AudioVoiceHandle AudioEngine::play_thunder(glm::vec3 position, float volume, flo
     return *handle;
 }
 
+glm::vec3 AudioEngine::listener_position() const noexcept {
+    return state_ ? state_->host_listener_position : glm::vec3{};
+}
+
+void AudioEngine::set_water(WaterSoundMix mix, bool preview) noexcept {
+    if (!state_) return;
+    // Sub-audible parameter changes need not occupy the shared command queue.
+    const auto gain = [](float x) { return std::round(std::clamp(sanitize_finite(x),0.0F,2.0F)*512.0F)/512.0F; };
+    mix = {gain(mix.wash),gain(mix.breakers),gain(mix.current),gain(mix.brook)};
+    if (state_->host_water == mix && state_->host_water_preview == preview) return;
+    if (state_->push_command({.kind = MixerCommandKind::set_water, .flag_a = preview, .water = mix})) {
+        state_->host_water = mix;
+        state_->host_water_preview = preview;
+    }
+}
+
 void AudioEngine::set_rain(float intensity, float volume, bool sheltered, bool preview) noexcept {
     if (!state_) return;
     const RainMix next{std::clamp(sanitize_finite(intensity), 0.0F, 1.0F),
@@ -2050,10 +2132,10 @@ void AudioEngine::set_listener(const AudioListenerState& listener) noexcept {
     if (!state_) {
         return;
     }
-    state_->push_command(MixerCommand{
+    if (state_->push_command(MixerCommand{
         .kind = MixerCommandKind::set_listener,
         .listener = listener,
-    });
+    })) state_->host_listener_position = listener.position;
 }
 
 void AudioEngine::set_reverb_state(const AudioReverbState& reverb) noexcept {

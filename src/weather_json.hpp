@@ -66,7 +66,7 @@ inline nlohmann::json rain_json(const RainSettings& settings) {
 inline nlohmann::json weather_json(const WeatherSettings& settings) {
     nlohmann::json clouds{{"enabled", settings.clouds.enabled}};
     for (const auto& f : cloud_fields) clouds[f.key] = settings.clouds.*f.member;
-    return {{"clouds", std::move(clouds)}, {"transition_seconds", settings.transition_seconds},
+    return {{"clouds", std::move(clouds)}, {"transition_seconds", settings.transition_seconds}, {"sea_state", settings.sea_state},
             {"storm", storm_json(settings.storm)}, {"rain", rain_json(settings.rain)}};
 }
 
@@ -92,7 +92,10 @@ inline bool read_weather(const nlohmann::json& source, WeatherSettings& target) 
     if (!source.is_object()) return false;
     WeatherSettings next = target;
     for (const auto& [key, value] : source.items()) {
-        if (key == "transition_seconds") {
+        if (key == "sea_state") {
+            if (!value.is_number() || !(value.get<double>() >= 0 && value.get<double>() <= 1)) return false;
+            next.sea_state = value.get<float>();
+        } else if (key == "transition_seconds") {
             if (!value.is_number() || value.get<double>() < 0 || value.get<double>() > 86400) return false;
             next.transition_seconds = value.get<float>();
         } else if (key == "clouds" && value.is_object()) {

@@ -677,6 +677,9 @@ struct EditorViewportRay {
     case SceneNodeKind::ground: return EditorIcon::ground;
     case SceneNodeKind::particle_emitter:
     case SceneNodeKind::projected_decal:
+    case SceneNodeKind::lake:
+    case SceneNodeKind::river:
+    case SceneNodeKind::stream:
     case SceneNodeKind::ocean: return EditorIcon::ground;
     case SceneNodeKind::terrain: return EditorIcon::terrain;
     case SceneNodeKind::camera: return EditorIcon::camera;
@@ -715,6 +718,52 @@ struct EditorViewportRay {
 
 inline constexpr std::uintmax_t maximum_material_file_bytes =
     1024U * 1024U;
+
+bool edit_water_surface(OceanSettings& water, WaterKind kind, float sea_state) {
+    constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
+    bool changed = ImGui::ColorEdit3("Water color", water.color.data());
+    changed |= ImGui::DragFloat("Optical depth", &water.depth, 0.1F, 0, 1000, "%.2f m", clamp);
+    changed |= ImGui::SliderFloat("Transparency", &water.transparency, 0, 1, "%.2f", clamp);
+    changed |= ImGui::DragFloat("Wave height", &water.wave_height, 0.02F, 0, 10, "%.2f m", clamp);
+    changed |= ImGui::DragFloat("Wavelength", &water.wave_length, 0.1F, 1, 200, "%.1f m", clamp);
+    changed |= ImGui::SliderFloat("Wave speed", &water.wave_speed, 0, 10, "%.2fx", clamp);
+    changed |= ImGui::SliderFloat("Wave direction", &water.wave_direction_degrees, 0, 360, "%.0f deg", clamp);
+    ImGui::SetItemTooltip(kind == WaterKind::ocean ? "0 deg = world +X, 90 deg = world +Z." :
+        "0 deg = across the water, 90 deg = along local +Z. Channel current always flows along +Z.");
+    if (kind == WaterKind::ocean) {
+        changed |= ImGui::Checkbox("Automatic wave variation", &water.auto_wave_variation);
+        ImGui::SetItemTooltip("Crossing swells grow stronger as the sea gets rougher.");
+        float variation = ocean_at_sea_state(water, sea_state).wave_variation;
+        ImGui::BeginDisabled(water.auto_wave_variation);
+        if (ImGui::SliderFloat("Wave variation", &variation, 0, 1, "%.2f", clamp)) {
+            water.wave_variation = variation;
+            changed = true;
+        }
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("At 0 the swell is regular. At 1 waves of different lengths and headings reinforce and cancel.");
+    }
+    changed |= ImGui::SliderFloat("Foam", &water.foam, 0, 1, "%.2f", clamp);
+    changed |= ImGui::SliderFloat("Water sound volume", &water.sound_volume, 0, 1, "%.2f", clamp);
+    ImGui::SetItemTooltip("Zero mutes this body. Waves, foam and current shape its sound.");
+    if (kind == WaterKind::ocean) {
+        changed |= ImGui::SliderFloat("Wave wash level", &water.sound_wash, 0, 2, "%.2fx", clamp);
+        changed |= ImGui::SliderFloat("Breaker sound level", &water.sound_breakers, 0, 2, "%.2fx", clamp);
+        changed |= ImGui::SliderFloat("Shore reflections", &water.shore_reflections, 0, 1, "%.2f", clamp);
+    } else {
+        changed |= ImGui::DragFloat("Width", &water.width, 0.1F, 0.1F, 10000, "%.1f m", clamp);
+        changed |= ImGui::DragFloat("Length", &water.length, 0.1F, 0.1F, 10000, "%.1f m", clamp);
+        if (kind != WaterKind::lake) {
+            changed |= ImGui::SliderFloat("Current", &water.flow_speed, 0, 12, "%.2f m/s", clamp);
+            changed |= ImGui::SliderFloat("Channel bend", &water.bend, -3, 3, "%.2f", clamp);
+            ImGui::SetItemTooltip("The channel follows local +Z. Rotate the node to orient its flow or slope.");
+        }
+    }
+    if (ImGui::Button("Reset water preset")) {
+        water = water_preset(kind);
+        changed = true;
+    }
+    return changed;
+}
 
 [[nodiscard]] const char* imported_asset_kind_name(
     const ImportedAssetKind kind) noexcept {
@@ -2820,15 +2869,17 @@ void EditorUi::build_main_menu(
                 }
             }
         }
-        if (ImGui::MenuItem("Add ocean", nullptr, false,
-                            play_state_ == EditorPlayState::edit)) {
-            prepare_scene_edit();
-            checkpoint_scene(scene);
-            selected_node_ = scene.create_node("Ocean", SceneNodeKind::ocean, parent);
-            if (auto node = scene.node(selected_node_)) {
-                node->get().transform.translation.y = -2.0F;
-                scene.mark_content_changed();
+        if (ImGui::BeginMenu("Add water", play_state_ == EditorPlayState::edit)) {
+            for (const auto kind : {SceneNodeKind::ocean, SceneNodeKind::lake, SceneNodeKind::river, SceneNodeKind::stream}) {
+                const auto label = to_string(kind);
+                if (!ImGui::MenuItem(label.data())) continue;
+                prepare_scene_edit();
+                checkpoint_scene(scene);
+                selected_node_ = scene.create_node(std::string(label), kind, parent);
+                if (const auto node = scene.node(selected_node_); node && kind == SceneNodeKind::ocean)
+                    node->get().transform.translation.y = -2.0F;
             }
+            ImGui::EndMenu();
         }
         const bool can_add_light =
             play_state_ == EditorPlayState::edit &&
@@ -3708,42 +3759,10 @@ void EditorUi::build_inspector(
             }
         }
     }
-    if (node.kind == SceneNodeKind::ocean) {
-        ui_kit_.section_header(EditorIcon::ground, "Ocean");
-        if (ui_kit_.begin_property_grid("OceanProperties")) {
-            ui_kit_.property_row("Wave height (m)");
-            changed |= ImGui::SliderFloat("##WaveHeight", &node.ocean.wave_height,
-                0.0F, 10.0F, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            ui_kit_.property_row("Wave speed");
-            changed |= ImGui::SliderFloat("##WaveSpeed", &node.ocean.wave_speed,
-                0.0F, 10.0F, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
-            ui_kit_.property_row("Wave size (m)");
-            changed |= ImGui::SliderFloat("##WaveLength", &node.ocean.wave_length,
-                1.0F, 200.0F, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            ui_kit_.property_row("Direction");
-            changed |= ImGui::SliderFloat("##WaveDirection", &node.ocean.wave_direction_degrees,
-                0.0F, 360.0F, "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
-            ImGui::SetItemTooltip("Wave travel: 0 deg = +X, 90 deg = +Z.");
-            ui_kit_.property_row("Water color");
-            changed |= ImGui::ColorEdit3("##OceanColor", node.ocean.color.data());
-            ui_kit_.property_row("Optical depth (m)");
-            changed |= ImGui::DragFloat("##OceanDepth", &node.ocean.depth, 0.1F,
-                0.0F, 1000.0F, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            ImGui::SetItemTooltip("Water thickness for color absorption and transparency.");
-            ui_kit_.property_row("Transparency");
-            changed |= ImGui::SliderFloat("##OceanTransparency", &node.ocean.transparency,
-                0.0F, 1.0F, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            ImGui::SetItemTooltip("0 = opaque. Depth reduces transmission; grazing angles reflect the sky.");
-            ui_kit_.property_row("Shore reflections");
-            changed |= ImGui::SliderFloat("##ShoreReflections", &node.ocean.shore_reflections, 0.0F, 1.0F);
-            ImGui::SetItemTooltip("Reflect visible terrain and foliage in the built-in ocean surface.");
-            ui_kit_.property_row("Defaults");
-            if (ImGui::Button("Reset ocean")) {
-                node.ocean = OceanSettings{};
-                changed = true;
-            }
-            ui_kit_.end_property_grid();
-        }
+    if (const auto kind = water_kind(node.kind)) {
+        ui_kit_.section_header(EditorIcon::ground, to_string(node.kind).data());
+        changed |= edit_water_surface(node.ocean, *kind, renderer.weather().sea_state());
+        if (*kind == WaterKind::ocean && ImGui::Button("Open Weather")) weather_panel_open_ = true;
     }
     if (node.kind == SceneNodeKind::point_light ||
         node.kind == SceneNodeKind::spot_light) {
@@ -10954,7 +10973,7 @@ void EditorUi::set_weather_preview(bool enabled, Renderer& renderer) {
         renderer.set_weather_paused(!enabled);
 }
 
-void EditorUi::build_weather_panel(SceneDocument& scene, Renderer& renderer, const FlyCamera& camera) {
+void EditorUi::build_weather_panel(SceneDocument& scene, Renderer& renderer, FlyCamera& camera) {
     if (!weather_panel_open_) return;
     ImGui::SetNextWindowSize(ImVec2(410, 720), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Weather", &weather_panel_open_)) {
@@ -10965,8 +10984,35 @@ void EditorUi::build_weather_panel(SceneDocument& scene, Renderer& renderer, con
         bool preview = weather_preview_;
         ImGui::BeginDisabled(play_state_ != EditorPlayState::edit);
         if (ImGui::Checkbox("Preview weather in Edit", &preview)) set_weather_preview(preview, renderer);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Animate clouds, rain and storms. Uncheck to hold clouds at their current position.");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Animate water and weather and audition their sounds.");
         ImGui::EndDisabled();
+        bool changed = false;
+        const auto ocean_node = scene.node(scene.weather_ocean());
+        OceanSettings ocean = ocean_node ? ocean_node->get().ocean : OceanSettings{};
+        bool ocean_changed = false;
+        bool ocean_enabled = ocean_node && ocean_node->get().visible;
+        float ocean_level = ocean_node ? ocean_node->get().transform.translation.y : -2.0F;
+        if (ImGui::CollapsingHeader("Ocean", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ocean_node) {
+                ImGui::TextUnformatted(ocean_node->get().name.c_str());
+                ocean_changed |= ImGui::Checkbox("Ocean visible", &ocean_enabled);
+                ocean_changed |= ImGui::DragFloat("Sea level (local Y)", &ocean_level, 0.1F, -100000, 100000, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+                if (ocean_enabled && !scene.visible_ocean()) ImGui::TextDisabled("Check parent visibility in the hierarchy.");
+                if (ImGui::Button("Calm")) { weather.sea_state = 0; changed = true; }
+                ImGui::SameLine();
+                if (ImGui::Button("Swell")) { weather.sea_state = default_sea_state; changed = true; }
+                ImGui::SameLine();
+                if (ImGui::Button("Storm seas")) { weather.sea_state = 1; changed = true; }
+                changed |= ImGui::SliderFloat("Sea state", &weather.sea_state, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::SetItemTooltip("Scale the authored swell continuously from glassy water to storm waves.");
+                ocean_changed |= edit_water_surface(ocean, WaterKind::ocean, renderer.weather().sea_state());
+            } else if (play_state_ == EditorPlayState::edit && ImGui::Button("Add ocean")) {
+                stop_sequencer_preview(scene, &renderer, &camera);
+                checkpoint_scene(scene);
+                selected_node_ = scene.create_node("Ocean", SceneNodeKind::ocean);
+                if (auto node = scene.node(selected_node_)) node->get().transform.translation.y = -2.0F;
+            }
+        }
         ImGui::SeparatorText("Time of day");
         float hour = static_cast<float>(lighting.hour);
         float day = static_cast<float>(lighting.day_seconds);
@@ -10981,7 +11027,7 @@ void EditorUi::build_weather_panel(SceneDocument& scene, Renderer& renderer, con
         }
         ImGui::SeparatorText("Volumetric clouds");
         ImGui::BeginDisabled(!renderer.fog_supported());
-        bool changed = ImGui::Checkbox("Enable cloud layer", &c.enabled);
+        changed |= ImGui::Checkbox("Enable cloud layer", &c.enabled);
         bool fair_preset = false;
         if (ImGui::Button("Clear")) { c.coverage = 0; fair_preset = true; }
         ImGui::SameLine();
@@ -10989,6 +11035,7 @@ void EditorUi::build_weather_panel(SceneDocument& scene, Renderer& renderer, con
         ImGui::SameLine();
         if (ImGui::Button("Overcast")) { c.coverage = 1; c.density = 2; c.shadow_strength = 1; fair_preset = true; }
         if (fair_preset) {
+            weather.sea_state = default_sea_state;
             c.enabled = true;
             weather.storm.enabled = false;
             weather.storm.rain_buildup = 0;
@@ -11045,11 +11092,13 @@ void EditorUi::build_weather_panel(SceneDocument& scene, Renderer& renderer, con
         }
         ImGui::SameLine();
         if (ImGui::Button("Thunderstorm")) {
+            weather.sea_state = 1.0F;
             c.enabled = true; c.coverage = 0.82F; c.density = 1.3F; storm.rain_buildup = 1.0F;
             storm.enabled = true; renderer.thunderstorm().set_override(std::nullopt); changed = true;
         }
         changed |= ImGui::SliderFloat("Rain buildup", &storm.rain_buildup, 0, 1, "%.2f", clamp);
         if (ImGui::Checkbox("Storm enabled in scene", &storm.enabled)) {
+            if (storm.enabled) weather.sea_state = 1.0F;
             renderer.thunderstorm().set_override(std::nullopt); changed = true;
         }
         changed |= ImGui::DragFloat("Discharge interval", &storm.interval_seconds, 0.2F, 2, 120, "%.1f s", clamp);
@@ -11076,19 +11125,25 @@ void EditorUi::build_weather_panel(SceneDocument& scene, Renderer& renderer, con
         changed |= ImGui::DragFloat("Drop speed", &rain.fall_speed, .1F, 1, 20, "%.1f m/s", clamp);
         changed |= ImGui::SliderFloat("Surface splashes", &rain.splashes, 0, 1, "%.2f", clamp);
         changed |= ImGui::SliderFloat("Rain volume", &rain.volume, 0, 1, "%.2f", clamp);
+        ImGui::EndDisabled();
         ImGui::Separator();
         changed |= ImGui::DragFloat("Transition", &weather.transition_seconds, 0.1F, 0, 86400, "%.1f s", clamp);
-        ImGui::EndDisabled();
         if (!renderer.fog_supported()) ImGui::TextWrapped("Clouds require sampled scene depth and HDR blending.");
         if (clock_changed && !lighting.dynamic) {
             lighting.dynamic = true;
             clock_changed = true;
         }
-        if ((changed || clock_changed) && (!clock_changed || renderer.set_lighting_settings(lighting))) {
+        if ((changed || ocean_changed || clock_changed) && (!clock_changed || renderer.set_lighting_settings(lighting))) {
             if (play_state_ == EditorPlayState::edit && !weather_editing_) checkpoint_scene(scene);
+            if (ocean_changed) {
+                auto& node = ocean_node->get();
+                node.ocean = ocean;
+                node.visible = ocean_enabled;
+                node.transform.translation.y = ocean_level;
+            }
             if (clock_changed) scene.lighting = lighting;
             if (changed) scene.weather = weather;
-            if (play_state_ == EditorPlayState::edit) scene.mark_content_changed();
+            if (ocean_changed || play_state_ == EditorPlayState::edit) scene.mark_content_changed();
             weather_editing_ = true;
         }
     }

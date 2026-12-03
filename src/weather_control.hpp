@@ -2,6 +2,7 @@
 
 #include "renderer.hpp"
 #include "weather_json.hpp"
+#include "water_json.hpp"
 
 namespace vcr {
 
@@ -14,6 +15,21 @@ bool apply_weather_command(const nlohmann::json& request, SceneDocument& scene,
     auto next = scene.weather;
     auto clock = renderer.lighting_settings();
     bool change_clock = false;
+    const auto node = scene.node(scene.visible_ocean());
+    OceanSettings ocean = node ? node->get().ocean : OceanSettings{};
+    bool change_ocean = false;
+    if (const auto it = patch.find("ocean"); it != patch.end()) {
+        if (!node) { error = "Add a visible ocean to the scene first"; return false; }
+        if (!it->is_object()) { error = "ocean must be an object"; return false; }
+        for (const auto& [key, value] : it->items()) {
+            const auto matches = [&](const WaterField& f) { return key == f.key; };
+            if (key != "color" && key != "auto_wave_variation" && std::ranges::none_of(water_fields,matches) &&
+                std::ranges::none_of(ocean_fields,matches)) { error = "Unknown ocean field: " + key; return false; }
+        }
+        if (!read_water(*it, ocean, false)) { error = "Invalid ocean parameters"; return false; }
+        change_ocean = ocean != node->get().ocean;
+        patch.erase(it);
+    }
     if (auto it = patch.find("hour"); it != patch.end()) {
         if (!it->is_number() || !(it->get<double>() >= 0 && it->get<double>() < 24)) {
             error = "hour must be in [0, 24)";
@@ -38,6 +54,9 @@ bool apply_weather_command(const nlohmann::json& request, SceneDocument& scene,
         change_clock = true;
         patch.erase(it);
     }
+    if (!patch.contains("sea_state") && patch.contains("storm") && patch["storm"].is_object() &&
+        patch["storm"].contains("enabled") && patch["storm"]["enabled"] == true)
+        next.sea_state = 1.0F;
     if (!read_weather(patch, next)) { error = "Invalid weather parameters"; return false; }
     if ((next.clouds.enabled || next.rain.enabled) && !renderer.fog_supported()) {
         error = "Clouds and rain require sampled depth and HDR blending";
@@ -45,7 +64,7 @@ bool apply_weather_command(const nlohmann::json& request, SceneDocument& scene,
     }
     if (change_clock) clock.dynamic = true;
     const bool follow_scene = patch.contains("storm") && patch["storm"].contains("enabled");
-    if (!change_clock && next == scene.weather) {
+    if (!change_clock && !change_ocean && next == scene.weather) {
         if (follow_scene) renderer.thunderstorm().set_override(std::nullopt);
         return true;
     }
@@ -54,6 +73,10 @@ bool apply_weather_command(const nlohmann::json& request, SceneDocument& scene,
         return false;
     }
     before_edit();
+    if (change_ocean) {
+        node->get().ocean = ocean;
+        renderer.set_ocean_surface(ocean);
+    }
     if (change_clock) scene.lighting = clock;
     scene.weather = next;
     renderer.set_weather(next);
@@ -66,6 +89,11 @@ inline nlohmann::json weather_state(const SceneDocument& scene, const Renderer& 
     result["current_clouds"] = weather_json({renderer.current_clouds()})["clouds"];
     result["active"] = renderer.clouds_active();
     result["wind_offset"] = {renderer.weather().offset_x(), renderer.weather().offset_z()};
+    const auto ocean = scene.node(scene.visible_ocean());
+    result["ocean"] = ocean ? water_json(ocean->get().ocean, false) : nlohmann::json(nullptr);
+    result["current_sea_state"] = renderer.weather().sea_state();
+    if (ocean) result["current_wave_variation"] = ocean_at_sea_state(ocean->get().ocean, renderer.weather().sea_state()).wave_variation;
+    result["water_time"] = renderer.weather().water_clock();
     result["current_storm"] = storm_json(renderer.current_storm());
     result["current_rain"] = rain_json(renderer.weather().rain());
     result["rain_active"] = renderer.rain_active();

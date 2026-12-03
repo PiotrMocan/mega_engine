@@ -411,7 +411,7 @@ private:
     void build_ui_localization_panel(
         SceneDocument& scene,
         Renderer& renderer);
-    void build_weather_panel(SceneDocument& scene, Renderer& renderer, const FlyCamera& camera);
+    void build_weather_panel(SceneDocument& scene, Renderer& renderer, FlyCamera& camera);
     void build_sequencer_panel(
         SceneDocument& scene,
         Renderer& renderer,

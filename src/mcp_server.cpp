@@ -1,5 +1,6 @@
 #include "mcp_server.hpp"
 #include "weather_json.hpp"
+#include "water_json.hpp"
 #include "vegetation_layer.hpp"
 
 #include "png_encoder.hpp"
@@ -406,11 +407,20 @@ void append_weather_tools(Json& tools) {
         rain[f.key] = {{"type","number"}, {"minimum",f.minimum}, {"maximum",f.maximum}};
     for (const auto& f : cloud_fields)
         fields[f.key] = {{"type","number"}, {"minimum",f.minimum}, {"maximum",f.maximum}};
+    Json ocean{{"color", {{"type","array"},{"minItems",3},{"maxItems",3},
+        {"items",{{"type","number"},{"minimum",0},{"maximum",1}}}}}};
+    for (const auto& f : water_fields)
+        ocean[f.key] = {{"type","number"}, {"minimum",f.minimum}, {"maximum",f.maximum}};
+    ocean["auto_wave_variation"] = {{"type","boolean"}};
+    for (const auto& f : ocean_fields)
+        ocean[f.key] = {{"type","number"}, {"minimum",f.minimum}, {"maximum",f.maximum}};
     tools.push_back(tool_definition("weather.set", "Change weather",
-        "Change cloud properties or the daylight clock. Transition duration is in seconds, altitude in metres, "
+        "Change clouds, rain, ocean, sea state (0 calm, 1 storm) or the daylight clock. Transition duration is in seconds, altitude in metres, "
         "wind speed in m/s and heading in degrees from +X toward +Z. Omitted fields keep their values.",
         object_schema(Json{{"clouds", object_schema(std::move(fields))}, {"storm", object_schema(std::move(storm))},
             {"rain", object_schema(std::move(rain))},
+            {"ocean", object_schema(std::move(ocean))},
+            {"sea_state", {{"type","number"},{"minimum",0},{"maximum",1}}},
             {"transition_seconds", {{"type","number"},{"minimum",0},{"maximum",86400}}},
             {"hour", {{"type","number"},{"minimum",0},{"exclusiveMaximum",24}}},
             {"cycle", {{"type","boolean"}}},
@@ -780,7 +790,7 @@ void append_weather_tools(Json& tools) {
         {"type", "string"},
         {"enum", Json::array({
             "folder", "cube", "ground", "terrain", "camera",
-            "directional_light", "point_light", "spot_light", "environment", "model", "ocean",
+            "directional_light", "point_light", "spot_light", "environment", "model", "ocean", "lake", "river", "stream",
         })},
     };
     Json tools = Json::array();
@@ -1873,6 +1883,9 @@ void append_weather_tools(Json& tools) {
     if (value == "spot_light") return SceneNodeKind::spot_light;
     if (value == "environment") return SceneNodeKind::environment;
     if (value == "ocean") return SceneNodeKind::ocean;
+    if (value == "lake") return SceneNodeKind::lake;
+    if (value == "river") return SceneNodeKind::river;
+    if (value == "stream") return SceneNodeKind::stream;
     if (value == "model") return SceneNodeKind::model;
     return std::nullopt;
 }

@@ -189,6 +189,8 @@ public:
     Thunderstorm& thunderstorm() noexcept;
     const Thunderstorm& thunderstorm() const noexcept;
     const StormSettings& current_storm() const noexcept;
+    void set_ocean_surface(const OceanSettings& ocean) noexcept;
+    [[nodiscard]] WaterSoundMix water_sound(glm::vec3 listener) const noexcept;
     const WeatherSystem& weather() const noexcept;
     bool rain_active() const noexcept;
     bool rain_sheltered() const noexcept;

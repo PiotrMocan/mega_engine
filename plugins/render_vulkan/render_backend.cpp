@@ -364,6 +364,14 @@ const StormSettings& Renderer::current_storm() const noexcept {
     return state_->renderer.current_storm();
 }
 
+void Renderer::set_ocean_surface(const OceanSettings& ocean) noexcept {
+    state_->renderer.set_ocean_surface(ocean);
+}
+
+WaterSoundMix Renderer::water_sound(glm::vec3 listener) const noexcept {
+    return state_->renderer.water_sound(listener);
+}
+
 const WeatherSystem& Renderer::weather() const noexcept {
     return state_->renderer.weather();
 }

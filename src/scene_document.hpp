@@ -64,7 +64,34 @@ enum class SceneNodeKind : std::uint8_t {
     particle_emitter,
     projected_decal,
     vegetation_layer,
+    lake,
+    river,
+    stream,
 };
+
+[[nodiscard]] constexpr std::optional<WaterKind> water_kind(SceneNodeKind kind) noexcept {
+    switch (kind) {
+    case SceneNodeKind::ocean: return WaterKind::ocean;
+    case SceneNodeKind::lake: return WaterKind::lake;
+    case SceneNodeKind::river: return WaterKind::river;
+    case SceneNodeKind::stream: return WaterKind::stream;
+    default: return std::nullopt;
+    }
+}
+
+// std140 instance data read by both local-water stages. The footprint spans
+// origin +/- across and along; channels may descend along the latter axis.
+inline constexpr std::size_t max_inland_waters = 64;
+struct alignas(16) SceneWaterBody {
+    glm::vec4 origin_flow{};
+    glm::vec4 across_kind{};
+    glm::vec4 along_bend{};
+    glm::vec4 color_depth{};
+    glm::vec4 waves{};  // crest-to-trough height, wavelength, speed, foam
+    glm::vec4 optics{}; // transparency, volume, cos/sin ripple heading
+};
+static_assert(sizeof(SceneWaterBody) == 96);
+
 
 [[nodiscard]] constexpr bool uses_model_asset(SceneNodeKind kind) noexcept {
     return kind == SceneNodeKind::model || kind == SceneNodeKind::vegetation_layer;
@@ -193,6 +220,7 @@ struct SceneRenderView {
     bool ocean_visible = false;
     float ocean_height = 0.0F;
     OceanSettings ocean{};
+    std::span<const SceneWaterBody> inland_waters{};
     std::span<const SceneEffect> effects{};
     bool local_lights_overflow = false;
     bool vegetation_overflow = false;
@@ -229,6 +257,11 @@ public:
     std::optional<FogSettings> fog{};
     WeatherSettings weather{};
     [[nodiscard]] std::optional<SceneCameraPose> startup_camera_pose() const noexcept;
+
+    [[nodiscard]] SceneNodeId visible_ocean() const noexcept { return render_ocean_id_; }
+    [[nodiscard]] SceneNodeId weather_ocean() const noexcept {
+        return render_ocean_id_ ? render_ocean_id_ : first_ocean_id_;
+    }
 
     [[nodiscard]] SceneNodeId create_node(
         std::string name,
@@ -584,6 +617,8 @@ private:
     std::vector<std::uint32_t> free_indices_{};
     std::vector<std::uint32_t> traversal_scratch_{};
     std::vector<SceneEffect> render_effects_{};
+    std::vector<SceneWaterBody> render_water_{};
+    SceneNodeId render_ocean_id_{}, first_ocean_id_{};
     std::vector<SceneNodeId> render_cube_ids_{};
     std::vector<std::uint32_t> uuid_buckets_{};
     std::size_t uuid_tombstones_ = 0U;

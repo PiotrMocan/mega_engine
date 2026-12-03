@@ -47,6 +47,9 @@ using Json = nlohmann::json;
     case SceneNodeKind::particle_emitter: return "particle_emitter";
     case SceneNodeKind::projected_decal: return "projected_decal";
     case SceneNodeKind::ocean: return "ocean";
+    case SceneNodeKind::lake: return "lake";
+    case SceneNodeKind::river: return "river";
+    case SceneNodeKind::stream: return "stream";
     case SceneNodeKind::model: return "model";
     case SceneNodeKind::vegetation_layer: return "vegetation_layer";
     }
@@ -194,6 +197,8 @@ using Json = nlohmann::json;
     } else {
         result["audio_source"] = nullptr;
     }
+    if (const auto water = water_kind(value.kind))
+        result[*water == WaterKind::ocean ? "ocean" : "water"] = water_json(value.ocean, *water != WaterKind::ocean);
     if (const auto listener = scene.audio_listener(id)) {
         const AudioListenerComponent& l = listener->get();
         result["audio_listener"] = Json{

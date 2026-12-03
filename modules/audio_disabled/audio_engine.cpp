@@ -40,6 +40,8 @@ AudioVoiceHandle AudioEngine::play_pcm_clip(std::string_view, std::span<const fl
 }
 AudioVoiceHandle AudioEngine::play_thunder(glm::vec3, float, float, std::uint32_t, bool) noexcept { return {}; }
 void AudioEngine::stop_thunder() noexcept {}
+glm::vec3 AudioEngine::listener_position() const noexcept { return {}; }
+void AudioEngine::set_water(WaterSoundMix, bool) noexcept {}
 void AudioEngine::set_rain(float, float, bool, bool) noexcept {}
 void AudioEngine::stop_voice(AudioVoiceHandle, float) noexcept {}
 bool AudioEngine::is_voice_active(AudioVoiceHandle) const noexcept { return false; }

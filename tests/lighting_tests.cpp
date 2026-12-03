@@ -1,4 +1,5 @@
 #include "lighting.hpp"
+#include "ocean_spectrum.hpp"
 #include "thunderstorm.hpp"
 #include "camera_projection.hpp"
 #include <array>
@@ -301,6 +302,58 @@ int main() {
                 }
             }
         }
+    }
+    {
+        WeatherSystem water;
+        WeatherSettings calm;
+        calm.sea_state = 0;
+        water.reset(calm);
+        auto storm = calm;
+        storm.sea_state = 1;
+        storm.transition_seconds = 8;
+        water.set(storm);
+        water.advance(4);
+        expect(water.sea_state() == 0.5F && water.water_clock() == 4, "sea state and waves share weather time");
+        water.set_paused(true);
+        water.advance(4);
+        expect(water.sea_state() == 0.5F && water.water_clock() == 4, "paused sea holds its phase");
+        water.set_paused(false);
+        water.advance(4);
+        const auto flat = ocean_at_sea_state({}, 0);
+        const auto high = ocean_at_sea_state({}, water.sea_state());
+        expect(flat.wave_height == 0 && high.wave_height > 6 && high.wave_length > 40,
+               "stock sea state spans flat water to multi-metre swell");
+        expect(flat.wave_variation == 0 && high.wave_variation == 1 &&
+               ocean_at_sea_state({}, 0.7F).wave_variation > ocean_at_sea_state({}, 0.5F).wave_variation,
+               "crossing swells develop progressively as the sea rises");
+        OceanSettings manual{};
+        manual.auto_wave_variation = false;
+        manual.wave_variation = 0.42F;
+        expect(ocean_at_sea_state(manual, 0.1F).wave_variation == 0.42F &&
+               ocean_at_sea_state(manual, 1).wave_variation == 0.42F, "manual spread is independent of sea state");
+        // Compare identical fetches one dominant wavelength apart. A single
+        // train repeats its crests, whereas crossing swells have moving nodes.
+        const auto recurrence_error = [](float variation) {
+            OceanSettings settings;
+            settings.auto_wave_variation = false;
+            settings.wave_variation = variation;
+            settings.wave_direction_degrees = 0;
+            const auto sea = ocean_at_sea_state(settings, 1);
+            const auto spectrum = make_ocean_spectrum(sea, 4.0, 2.5);
+            float error = 0;
+            for (int x = -18; x <= 18; ++x) {
+                for (int z = -14; z <= 14; ++z) {
+                    const glm::vec2 p{0.19F*x*sea.wave_length, 0.23F*z*sea.wave_length};
+                    const float a = ocean_listener_crest(spectrum, p);
+                    const float b = ocean_listener_crest(spectrum, p + glm::vec2{sea.wave_length, 0});
+                    error += (a-b)*(a-b);
+                }
+            }
+            return error;
+        };
+        expect(recurrence_error(1) > 2.0F * recurrence_error(0), "crossing waves break the spatial repetition of the swell");
+        water.reset(calm);
+        expect(water.water_clock() == 0 && water.sea_state() == 0, "Play restarts at the authored sea");
     }
     {
         WeatherSystem system;

@@ -1,3 +1,4 @@
+#include "water_acoustics.hpp"
 #include "vulkan_renderer.hpp"
 #include "gpu_grass.hpp"
 #include "ocean_shader.hpp"
@@ -144,6 +145,10 @@ struct alignas(16) FrameUniforms {
     // XY: rotation from the original wave spectrum; Z: transparency.
     glm::vec4 ocean_direction_transparency{0.0F};
     alignas(16) float surface_seconds = 0.0F;
+    float ocean_foam = 0.0F;
+    float water_seconds = 0.0F;
+    float previous_water_seconds = 0.0F;
+    glm::vec4 ocean_phase{}; // current and prior dispersion time, prior unscaled bend time
 };
 
 struct alignas(16) InstanceData {
@@ -166,7 +171,14 @@ struct TerrainVertex {
     std::int16_t normal_z;
 };
 
-static_assert(sizeof(FrameUniforms) == 480);
+static_assert(offsetof(FrameUniforms, ocean_phase) == 480);
+static_assert(sizeof(FrameUniforms) == 496);
+// Shaders which only read the legacy prefix retain their existing offsets.
+constexpr auto ocean_spectrum_offset = sizeof(FrameUniforms) + sizeof(SceneWaterBody) * max_inland_waters;
+static_assert(ocean_spectrum_offset == 6640); // explicit std140 offset in water_frame.glsl
+constexpr auto frame_uniform_bytes = ocean_spectrum_offset + 2 * sizeof(OceanSpectrum);
+static_assert(frame_uniform_bytes <= 16384); // Vulkan minimum maxUniformBufferRange
+constexpr unsigned inland_grid_vertices = 6 * 16 * 64;
 static_assert(offsetof(FrameUniforms, surface_seconds) == 464);
 static_assert(offsetof(FrameUniforms, ocean_parameters) == 416);
 static_assert(offsetof(FrameUniforms, ocean_color_depth) == 432);
@@ -895,7 +907,8 @@ void VulkanRenderer::initialize(VulkanContext &context, SDL_Window *window,
         render_static_shadow_map();
     }
     last_frame_time_ = std::chrono::steady_clock::now();
-    ocean_time_seconds_ = 0.0;
+    ocean_time_seconds_ = ocean_phase_seconds_ = 0.0;
+    ocean_spectra_ = {};
     surface_time_seconds_ = 0.0;
     gpu_grass_elapsed_seconds_ = 0.0;
     gpu_grass_wind_seconds_ = previous_gpu_grass_wind_seconds_ = 0.0F;
@@ -949,6 +962,7 @@ void VulkanRenderer::shutdown() noexcept {
     editor_ocean_visible_ = false;
     editor_ocean_height_ = 0.0F;
     editor_ocean_ = {};
+    inland_water_count_ = 0;
     editor_sun_visible_ = false;
     authored_scene_enabled_ = false;
     editor_output_enabled_ = false;
@@ -1021,7 +1035,7 @@ void VulkanRenderer::create_frame_contexts() {
 
         frame.uniform_buffer.create(
             *context_,
-            sizeof(FrameUniforms),
+            frame_uniform_bytes,
             VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
             VMA_MEMORY_USAGE_AUTO,
             VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
@@ -3293,6 +3307,10 @@ bool VulkanRenderer::update_editor_scene(
         (view.revision != 0U && view.revision == editor_scene_revision_)) {
         return true;
     }
+    if (view.inland_waters.size() > max_inland_waters) {
+        error = "Scene exceeds the 64 visible local water bodies.";
+        return false;
+    }
     if (view.vegetation_overflow) {
         error = "Vegetation exceeds the scene budget of 1,000,000 visible candidates or 100,000 model instances.";
         return false;
@@ -3598,11 +3616,16 @@ bool VulkanRenderer::update_editor_scene(
     editor_ocean_visible_ = view.ocean_visible;
     editor_ocean_height_ = view.ocean_height;
     editor_ocean_ = view.ocean;
+    inland_water_count_ = static_cast<std::uint32_t>(view.inland_waters.size());
+    std::ranges::copy(view.inland_waters, inland_waters_.begin());
+    if (!context_->independent_blend_enabled())
+        for (auto& b : std::span{inland_waters_}.first(inland_water_count_)) b.optics.x = 0;
+
     authored_scene_object_count_ =
         static_cast<std::uint32_t>(
             ground_count + view.cubes.size() + view.models.size()) +
         static_cast<std::uint32_t>(view.terrain_visible) +
-        static_cast<std::uint32_t>(view.ocean_visible);
+        static_cast<std::uint32_t>(view.ocean_visible) + inland_water_count_;
     authored_scene_triangle_count_ =
         static_cast<std::uint64_t>(ground_count) *
             plane_triangle_count +
@@ -3610,7 +3633,7 @@ bool VulkanRenderer::update_editor_scene(
             cube_triangle_count +
         (view.terrain_visible ? terrain_triangle_count : 0U) +
         (view.sky_visible ? sky_triangle_count : 0U) +
-        (view.ocean_visible ? 1U : 0U);
+        (view.ocean_visible ? 1U : 0U) + inland_water_count_ * (inland_grid_vertices / 3);
     for (const EditorModelDraw& draw : editor_model_draws_) {
         authored_scene_triangle_count_ +=
             static_cast<std::uint64_t>(draw.index_count / 3U) *
@@ -5291,7 +5314,7 @@ void VulkanRenderer::create_descriptors() {
             VkDescriptorBufferInfo{
                 .buffer = frames_[index].uniform_buffer.handle(),
                 .offset = 0,
-                .range = sizeof(FrameUniforms),
+                .range = frame_uniform_bytes,
             },
             VkDescriptorBufferInfo{
                 .buffer = instance_buffer_.handle(),
@@ -5638,7 +5661,7 @@ void VulkanRenderer::create_anti_aliasing_descriptors() {
         const VkDescriptorBufferInfo frame_uniform_info{
             .buffer = frames_[index].uniform_buffer.handle(),
             .offset = 0U,
-            .range = sizeof(FrameUniforms),
+            .range = frame_uniform_bytes,
         };
         writes[13] = VkWriteDescriptorSet{
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -7075,6 +7098,7 @@ void VulkanRenderer::update_frame_uniform(
             invalidate_temporal_history();
     }
     gpu_grass_wind_seconds_ = wind;
+    const double previous_water_time = weather_.water_clock();
     prepare_lighting(frame, view_matrix, extent);
     glm::mat4 projection = unjittered_projection;
     if ((anti_aliasing_.method == AntiAliasingMethod::fsr3 &&
@@ -7144,9 +7168,28 @@ void VulkanRenderer::update_frame_uniform(
         uniforms.sun_direction_intensity.w = 0.0F;
     }
     uniforms.surface_seconds = static_cast<float>(surface_time_seconds_);
+    const auto sea = ocean_at_sea_state(editor_ocean_, weather_.sea_state());
+    const double wave_dt = (weather_.water_clock() - previous_water_time) * sea.wave_speed;
+    const double period_scale = std::sqrt(static_cast<double>(sea.wave_length) / 18.0);
+    // Integrate angular frequency through a sea-state transition. Multiplying
+    // the new frequency by the entire session time would make old seas race.
+    const float previous_phase = static_cast<float>(ocean_phase_seconds_ * period_scale);
+    const float previous_bend = static_cast<float>(ocean_time_seconds_);
+    ocean_time_seconds_ += wave_dt;
+    ocean_phase_seconds_ += wave_dt / period_scale;
+    uniforms.ocean_phase = {static_cast<float>(ocean_phase_seconds_ * period_scale), previous_phase, previous_bend, 0};
+    if (authored_scene_enabled_ && editor_ocean_visible_ && mode_ != RunMode::instancing) {
+        ocean_spectra_[1] = ocean_spectra_[0];
+        ocean_spectra_[0] = make_ocean_spectrum(sea, ocean_time_seconds_, ocean_phase_seconds_);
+        if (ocean_spectra_[1].bend.w == 0 || !temporal_history_valid_) ocean_spectra_[1] = ocean_spectra_[0];
+        frame.uniform_buffer.write(std::as_bytes(std::span{ocean_spectra_}), ocean_spectrum_offset);
+    }
+    uniforms.ocean_foam = sea.foam;
+    uniforms.water_seconds = static_cast<float>(weather_.water_clock());
+    uniforms.previous_water_seconds = static_cast<float>(previous_water_time);
     uniforms.ocean_parameters = glm::vec4(
         editor_ocean_height_, static_cast<float>(ocean_time_seconds_),
-        editor_ocean_.wave_height, editor_ocean_.wave_length / 18.0F);
+        sea.wave_height, sea.wave_length / 18.0F);
     uniforms.ocean_color_depth = glm::vec4(
         editor_ocean_.color[0], editor_ocean_.color[1], editor_ocean_.color[2], editor_ocean_.depth);
     const float ocean_angle = glm::radians(editor_ocean_.wave_direction_degrees - 20.0F);
@@ -7156,6 +7199,12 @@ void VulkanRenderer::update_frame_uniform(
 #endif
     frame.uniform_buffer.write(
         std::as_bytes(std::span{&uniforms, std::size_t{1}}));
+#if VCR_EDITOR_ENABLED
+    if (inland_water_count_ != 0) {
+        const auto bodies = std::span{inland_waters_}.first(inland_water_count_);
+        frame.uniform_buffer.write(std::as_bytes(bodies), sizeof(FrameUniforms));
+    }
+#endif
     previous_unjittered_view_projection_ =
         unjittered_view_projection;
     temporal_history_valid_ = true;
@@ -8930,9 +8979,13 @@ void VulkanRenderer::create_pipeline() {
         // ray/sea intersection depth so land occludes water in every AA path.
         const auto create_ocean = [&](VkGraphicsPipelineCreateInfo info,
                                       const char* shader, const char* name,
-                                      const bool subsurface = false) {
-            const VkShaderModule fragment = cached_shader(ocean_shader_directory_ / shader);
+                                      const bool subsurface, bool inland) {
+            const auto fragment_path = inland ? std::filesystem::path("inland_water" + std::string(shader).substr(5))
+                                              : ocean_shader_directory_ / shader;
+            const VkShaderModule fragment = cached_shader(fragment_path);
             auto stages = sky_stages;
+            if (inland) stages[0].module = cached_shader(std::string_view(shader).starts_with("ocean_aa")
+                ? "inland_water_aa.vert.spv" : "inland_water.vert.spv");
             stages[1].module = fragment;
             auto depth = sky_depth_stencil;
             depth.depthWriteEnable = VK_TRUE;
@@ -8968,15 +9021,20 @@ void VulkanRenderer::create_pipeline() {
                                      handle_value(result.get()), name);
             return result;
         };
-        ocean_pipeline_ = create_ocean(
+        const auto create_water = [&](VkGraphicsPipelineCreateInfo info, const char* shader,
+                                      const char* name, bool subsurface = false) {
+            return WaterPipelines{create_ocean(info, shader, name, subsurface, false),
+                                  create_ocean(info, shader, "inland water pipeline", subsurface, true)};
+        };
+        ocean_pipeline_ = create_water(
             sky_pipeline_info, "ocean.frag.spv", "ocean pipeline");
-        smaa_geometry_.ocean = create_ocean(
+        smaa_geometry_.ocean = create_water(
             spatial_sky_info, "ocean.frag.spv", "spatial ocean pipeline");
-        aa_ocean_pipeline_ = create_ocean(
+        aa_ocean_pipeline_ = create_water(
             aa_sky_pipeline_info, "ocean_aa.frag.spv", "temporal ocean pipeline");
-        subsurface_spatial_.ocean = create_ocean(
+        subsurface_spatial_.ocean = create_water(
             sss_spatial_sky_info, "ocean_sss.frag.spv", "SSS spatial ocean pipeline", true);
-        subsurface_temporal_.ocean = create_ocean(
+        subsurface_temporal_.ocean = create_water(
             sss_temporal_sky_info, "ocean_aa_sss.frag.spv", "SSS temporal ocean pipeline", true);
         for (std::size_t index = 0U; index < msaa_samples.size(); ++index) {
             if ((msaa_supported_sample_counts_ & msaa_samples[index]) == 0U) continue;
@@ -8985,7 +9043,7 @@ void VulkanRenderer::create_pipeline() {
             samples.sampleShadingEnable = VK_FALSE;
             auto info = spatial_sky_info;
             info.pMultisampleState = &samples;
-            msaa_geometry_[index].ocean = create_ocean(
+            msaa_geometry_[index].ocean = create_water(
                 info, "ocean.frag.spv", index == 0U
                     ? "MSAA 2x ocean pipeline" : "MSAA 4x ocean pipeline");
         }
@@ -9895,7 +9953,7 @@ void VulkanRenderer::destroy_pipeline() noexcept {
              &smaa_geometry_.models,
              &smaa_geometry_.tessellated_models,
              &smaa_geometry_.terrain,
-             &smaa_geometry_.sky, &smaa_geometry_.ocean}) {
+             &smaa_geometry_.sky}) {
         pipeline->reset();
     }
     if (compute_pipeline_ != VK_NULL_HANDLE) {
@@ -9984,6 +10042,7 @@ void VulkanRenderer::destroy_pipeline() noexcept {
         }
     }
     aa_sky_pipeline_.reset();
+    smaa_geometry_.ocean.reset();
     ocean_pipeline_.reset();
     aa_ocean_pipeline_.reset();
 #if VCR_EDITOR_ENABLED
@@ -10124,8 +10183,6 @@ bool VulkanRenderer::draw_frame(
         particle_time_seconds_ += dt;
         particle_bursts_.advance(dt);
     }
-    ocean_time_seconds_ += static_cast<double>(fsr_frame_time_ms_) * 0.001 *
-        static_cast<double>(editor_ocean_.wave_speed);
 #endif
     if (motion_blur_mode_actual() != MotionBlurMode::off &&
         (!std::isfinite(fsr_frame_time_ms_) || fsr_frame_time_ms_ > 250.0F)) {
@@ -10811,7 +10868,7 @@ void VulkanRenderer::record_commands(
             const VkPipeline tessellated_editor_model_pipeline,
             const VkPipeline terrain_pipeline,
             const VkPipeline sky_pipeline,
-            const VkPipeline ocean_pipeline,
+            const WaterPipelines* water_pipelines,
             const bool depth_only = false,
             const TransparentModelPipelines* const transparent_pipelines = nullptr,
             const VkPipeline depth_write_editor_model_pipeline = VK_NULL_HANDLE,
@@ -11247,8 +11304,12 @@ void VulkanRenderer::record_commands(
             if (!depth_only && mode_ != RunMode::instancing &&
                 authored_scene_enabled_ && editor_ocean_visible_) {
                 vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                  ocean_pipeline);
+                                  water_pipelines->ocean.get());
                 vkCmdDraw(command_buffer, 3, 1, 0, 0);
+            }
+            if (!depth_only && mode_ != RunMode::instancing && authored_scene_enabled_ && inland_water_count_) {
+                vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, water_pipelines->inland.get());
+                vkCmdDraw(command_buffer, inland_grid_vertices, inland_water_count_, 0, 0);
             }
             if (!depth_only && mode_ != RunMode::instancing &&
                 authored_scene_enabled_ &&
@@ -11423,7 +11484,7 @@ void VulkanRenderer::record_commands(
                 }
             }
 #else
-            static_cast<void>(ocean_pipeline);
+            static_cast<void>(water_pipelines);
 #endif
         };
 
@@ -11904,12 +11965,12 @@ void VulkanRenderer::record_commands(
 #endif
 #if VCR_EDITOR_ENABLED
             prepassed_pipeline(terrain_pipeline_, equal_direct_.terrain),
-            sky_pipeline_, ocean_pipeline_.get(), false, &transparent_direct_,
+            sky_pipeline_, &ocean_pipeline_, false, &transparent_direct_,
             authored_scene_enabled_ ? editor_model_pipeline_ : scene_pipeline_,
             authored_scene_enabled_ ? tessellated_editor_model_pipeline_ : scene_pipeline_);
 #else
             prepassed_pipeline(terrain_pipeline_, equal_direct_.terrain),
-            sky_pipeline_, ocean_pipeline_.get(), false, nullptr);
+            sky_pipeline_, &ocean_pipeline_, false, nullptr);
 #endif
         if (frame.timestamp_queries != VK_NULL_HANDLE) {
             vkCmdWriteTimestamp2(
@@ -12172,13 +12233,13 @@ void VulkanRenderer::record_commands(
 #endif
 #if VCR_EDITOR_ENABLED
                 prepassed_pipeline(pipelines.terrain.get(), equal.terrain),
-                pipelines.sky.get(), pipelines.ocean.get(), false,
+                pipelines.sky.get(), &pipelines.ocean, false,
                 &(temporal ? transparent_subsurface_temporal_ : transparent_subsurface_spatial_),
                 (authored_scene_enabled_ ? pipelines.models : pipelines.scene).get(),
                 (authored_scene_enabled_ ? pipelines.tessellated_models : pipelines.scene).get());
 #else
                 prepassed_pipeline(pipelines.terrain.get(), equal.terrain),
-                pipelines.sky.get(), pipelines.ocean.get(), false, nullptr);
+                pipelines.sky.get(), &pipelines.ocean, false, nullptr);
 #endif
         } else {
             const auto& pipelines = multisampled
@@ -12210,7 +12271,7 @@ void VulkanRenderer::record_commands(
                 prepassed_pipeline((temporal ? aa_terrain_pipeline_ : pipelines.terrain).get(), equal.terrain),
                 (temporal ? aa_sky_pipeline_ : pipelines.sky).get(),
 #if VCR_EDITOR_ENABLED
-                (temporal ? aa_ocean_pipeline_ : pipelines.ocean).get(),
+                &(temporal ? aa_ocean_pipeline_ : pipelines.ocean),
                 false,
                 &(multisampled
                     ? transparent_msaa_[sample_index]
@@ -12222,7 +12283,7 @@ void VulkanRenderer::record_commands(
                     ? (temporal ? aa_tessellated_editor_model_pipeline_ : pipelines.tessellated_models).get()
                     : (temporal ? aa_scene_pipeline_ : pipelines.scene).get());
 #else
-                (temporal ? aa_ocean_pipeline_ : pipelines.ocean).get(),
+                &(temporal ? aa_ocean_pipeline_ : pipelines.ocean),
                 false,
                 nullptr);
 #endif
@@ -12959,6 +13020,27 @@ void VulkanRenderer::set_vsync(const bool enabled) {
             : PresentPreference::automatic);
 }
 
+void VulkanRenderer::set_ocean_surface(const OceanSettings& ocean) noexcept {
+#if VCR_EDITOR_ENABLED
+    if (valid_ocean_settings(ocean)) editor_ocean_ = ocean;
+#else
+    static_cast<void>(ocean);
+#endif
+}
+
+WaterSoundMix VulkanRenderer::water_sound(glm::vec3 listener) const noexcept {
+#if VCR_EDITOR_ENABLED
+    if (authored_scene_enabled_ && !weather_.paused() && !lighting_paused_ && mode_ != RunMode::instancing) {
+        const auto sea = ocean_at_sea_state(editor_ocean_, weather_.sea_state());
+        return water_sound_at(listener, editor_ocean_visible_ ? &sea : nullptr, editor_ocean_height_,
+            ocean_spectra_[0], std::span{inland_waters_}.first(inland_water_count_));
+    }
+#else
+    static_cast<void>(listener);
+#endif
+    return {};
+}
+
 std::uint32_t VulkanRenderer::instance_count() const noexcept {
     if (mode_ == RunMode::instancing) {
         return instancing_count_;
@@ -12986,7 +13068,7 @@ std::uint64_t VulkanRenderer::triangle_count() const noexcept {
                 : 0U;
         return visibility_statistics_.triangles + terrain_triangles +
                (editor_sky_visible_ ? 1U : 0U) +
-               (editor_ocean_visible_ ? 1U : 0U);
+               (editor_ocean_visible_ ? 1U : 0U) + inland_water_count_ * (inland_grid_vertices / 3);
     }
 #endif
     return fixture_ == RenderFixture::material_spheres ||

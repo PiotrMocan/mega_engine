@@ -1,4 +1,5 @@
 #include "audio_engine.hpp"
+#include "water_acoustics.hpp"
 #include "cooked_audio_asset.hpp"
 #include "input_actions.hpp"
 #include "prefab_io.hpp"
@@ -441,6 +442,58 @@ void test_rain_playback() {
     expect(energy() == 0, "rain fades to silence");
 }
 
+void test_water_playback() {
+    vcr::AudioEngine engine;
+    std::string error;
+    if (!engine.initialize({.sample_rate = 24000, .enable_hardware_output = false}, error)) {
+        expect(false, "initialize water mixer"); return;
+    }
+    std::vector<float> pcm(24000*2);
+    const auto measure = [&](vcr::WaterSoundMix mix, bool preview = false) {
+        engine.set_water(mix, preview);
+        engine.render_frames_for_test(pcm); // settle the gain ramp
+        engine.render_frames_for_test(pcm);
+        double energy = 0, difference = 0;
+        for (std::size_t i = 2; i < pcm.size(); ++i) {
+            energy += pcm[i]*pcm[i];
+            difference += (pcm[i]-pcm[i-2])*(pcm[i]-pcm[i-2]);
+        }
+        return std::pair{energy, difference/std::max(energy,1e-12)};
+    };
+    const vcr::OceanSettings ocean;
+    const auto sample_ocean = [](const vcr::OceanSettings& source, float state, double t) {
+        const auto sea = vcr::ocean_at_sea_state(source, state);
+        return vcr::water_sound_at({0,2,0}, &sea, 0, vcr::make_ocean_spectrum(sea, t, t), {});
+    };
+    const auto calm = measure(sample_ocean(ocean, 0, 0));
+    const auto storm = measure(sample_ocean(ocean, 1, 0));
+    auto only_breakers = ocean;
+    only_breakers.sound_wash = 0;
+    const auto foam_mix = sample_ocean(only_breakers, 1, 0);
+    expect(foam_mix.wash == 0 && foam_mix.breakers > 0, "ocean sound layers have independent gains");
+    const auto silent = vcr::water_sound_at({0,2,0}, nullptr, 0, {}, {});
+    const auto next_crest = sample_ocean(ocean, 1, 1);
+    expect(silent == vcr::WaterSoundMix{} &&
+           next_crest != sample_ocean(ocean, 1, 0),
+           "ocean sound follows the renderer wave phase and disappears with its node");
+    vcr::SceneWaterBody channel{};
+    channel.across_kind = {2,0,0,3}; channel.along_bend = {0,0,18,0.9F};
+    channel.origin_flow.w = 1; channel.optics.y = 0.65F;
+    expect(vcr::water_sound_at({0,1,0},nullptr,0,{}, {&channel,1}).brook > 0.1F &&
+           vcr::water_sound_at({130,1,0},nullptr,0,{}, {&channel,1}) == silent,
+           "a bounded stream is audible at the water and silent away from its banks");
+    const auto river = measure({.current = .7F});
+    const auto stream = measure({.brook = .7F});
+    expect(calm.first > 0 && storm.first > calm.first*20 && storm.second > calm.second,
+           "storm is louder with a broader breaking spectrum than calm surf");
+    expect(river.first > 0 && stream.first > 0 && std::abs(stream.second-river.second) > .08,
+           "current and bubbling water produce distinct audible spectra");
+    engine.set_gameplay_paused(true);
+    expect(measure({.wash = 1}).first == 0, "game pause silences water");
+    expect(measure({.wash = 1}, true).first > 0, "water can be auditioned in Edit");
+    expect(measure({}, true).first == 0, "muting or removing a water body fades to silence");
+}
+
 void test_thunder_playback() {
     vcr::AudioEngine engine;
     std::string error;
@@ -865,6 +918,7 @@ int main() {
     test_audio_assets_and_sound_cues(scratch_root);
     test_thunder_playback();
     test_rain_playback();
+    test_water_playback();
     test_audio_engine_dsp_and_spatial(scratch_root);
     test_scene_and_prefab_audio_roundtrip(scratch_root);
 

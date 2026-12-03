@@ -42,6 +42,8 @@ function Compile-Shader {
         [string[]]$ExtraArguments = @()
     )
 
+    # Inline the spectral evaluation so height-only breaker searches can omit the analytic normal.
+    if ($Source -eq 'ocean.frag') { $ExtraArguments += '-Os' }
     $sourcePath = Join-Path $shaderRoot $Source
     $outputPath = Join-Path $outputRoot $Output
     $arguments = @(
@@ -90,6 +92,7 @@ Compile-Shader -Source 'editor_model_depth.vert' -Output 'editor_model_depth_cov
 Compile-Shader -Source 'scene_visibility.comp' -Output 'scene_visibility_binned.comp.spv' -ExtraArguments @('-DVCR_VISIBILITY_BINNED=1')
 $subsurfaceGeometryShaders = @(
     'ocean.frag',
+    'inland_water.frag',
     'cube.frag',
     'cube_aa.frag',
     'scene.frag',
@@ -111,6 +114,11 @@ foreach ($shader in $subsurfaceGeometryShaders) {
 Compile-Shader -Source 'ocean.frag' -Output 'ocean_aa.frag.spv' `
     -ExtraArguments @('-DVCR_SSS_TEMPORAL=1')
 Compile-Shader -Source 'ocean.frag' -Output 'ocean_aa_sss.frag.spv' `
+    -ExtraArguments @('-DVCR_SSS_TEMPORAL=1', '-DVCR_SSS_OUTPUT=1')
+Compile-Shader -Source 'inland_water.vert' -Output 'inland_water_aa.vert.spv' -ExtraArguments @('-DVCR_SSS_TEMPORAL=1')
+Compile-Shader -Source 'inland_water.frag' -Output 'inland_water_aa.frag.spv' `
+    -ExtraArguments @('-DVCR_SSS_TEMPORAL=1')
+Compile-Shader -Source 'inland_water.frag' -Output 'inland_water_aa_sss.frag.spv' `
     -ExtraArguments @('-DVCR_SSS_TEMPORAL=1', '-DVCR_SSS_OUTPUT=1')
 $opaqueModelFragmentShaders = @(
     'editor_model.frag',

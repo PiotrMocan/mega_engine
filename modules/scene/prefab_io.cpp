@@ -1,3 +1,4 @@
+#include "water_json.hpp"
 #include "vfx_json.hpp"
 #include "native_asset_path.hpp"
 #include "prefab_io.hpp"
@@ -46,6 +47,9 @@ using Json = nlohmann::json;
     case SceneNodeKind::particle_emitter: return "particle_emitter";
     case SceneNodeKind::projected_decal: return "projected_decal";
     case SceneNodeKind::ocean: return "ocean";
+    case SceneNodeKind::lake: return "lake";
+    case SceneNodeKind::river: return "river";
+    case SceneNodeKind::stream: return "stream";
     }
     return "folder";
 }
@@ -60,6 +64,9 @@ using Json = nlohmann::json;
     if (value == "particle_emitter") return SceneNodeKind::particle_emitter;
     if (value == "projected_decal") return SceneNodeKind::projected_decal;
     if (value == "ocean") return SceneNodeKind::ocean;
+    if (value == "lake") return SceneNodeKind::lake;
+    if (value == "river") return SceneNodeKind::river;
+    if (value == "stream") return SceneNodeKind::stream;
     if (value == "terrain") return SceneNodeKind::terrain;
     if (value == "camera") return SceneNodeKind::camera;
     if (value == "directional_light") {
@@ -121,44 +128,6 @@ template <std::size_t Size>
     }
     output = static_cast<float>(value);
     return true;
-}
-
-[[nodiscard]] Json ocean_json(const OceanSettings& settings) {
-    return Json{
-        {"color", settings.color},
-        {"wave_height", settings.wave_height},
-        {"wave_speed", settings.wave_speed},
-        {"wave_length", settings.wave_length},
-        {"wave_direction_degrees", settings.wave_direction_degrees},
-        {"depth", settings.depth},
-        {"transparency", settings.transparency},
-    };
-}
-
-[[nodiscard]] bool read_ocean(const Json& source, OceanSettings& settings) {
-    if (!source.is_object()) return false;
-    if (source.contains("color") &&
-        !read_float_array(source["color"], settings.color)) {
-        return false;
-    }
-    const auto opt_float = [&](const char* key,
-                               float& out,
-                               const float lo,
-                               const float hi) {
-        if (!source.contains(key)) return true;
-        return read_bounded_float(source[key], lo, hi, out);
-    };
-    return opt_float("wave_height", settings.wave_height, 0.0F, 10.0F) &&
-           opt_float("wave_speed", settings.wave_speed, 0.0F, 10.0F) &&
-           opt_float("wave_length", settings.wave_length, 1.0F, 200.0F) &&
-           opt_float(
-               "wave_direction_degrees",
-               settings.wave_direction_degrees,
-               0.0F,
-               360.0F) &&
-           opt_float("depth", settings.depth, 0.0F, 1000.0F) &&
-           opt_float("transparency", settings.transparency, 0.0F, 1.0F) &&
-           valid_ocean_settings(settings);
 }
 
 [[nodiscard]] Json collider_json(const ColliderComponent& collider) {
@@ -829,7 +798,7 @@ bool save_prefab_file(
                 error = "Prefab model asset path is invalid.";
                 return false;
             }
-            if (node.kind == SceneNodeKind::ocean &&
+            if (water_kind(node.kind) &&
                 !valid_ocean_settings(node.ocean)) {
                 error = "Prefab ocean settings are invalid.";
                 return false;
@@ -918,8 +887,9 @@ bool save_prefab_file(
                     return false;
                 }
             }
-            if (node.kind == SceneNodeKind::ocean) {
-                encoded["ocean"] = ocean_json(node.ocean);
+            if (water_kind(node.kind)) {
+                const bool inland = node.kind != SceneNodeKind::ocean;
+                encoded[inland ? "water" : "ocean"] = water_json(node.ocean, inland);
             }
             if (node.kind == SceneNodeKind::point_light ||
                 node.kind == SceneNodeKind::spot_light) {
@@ -1298,11 +1268,13 @@ bool instantiate_prefab_file(
                 error = "Invalid visual effect parameters.";
                 return false;
             }
-            OceanSettings ocean{};
-            if (encoded.contains("ocean") &&
-                (*kind != SceneNodeKind::ocean ||
-                 !read_ocean(encoded["ocean"], ocean))) {
-                error = "Prefab ocean settings are invalid.";
+            const auto water_type = water_kind(*kind);
+            OceanSettings ocean = water_preset(water_type.value_or(WaterKind::ocean));
+            const bool inland = water_type && *water_type != WaterKind::ocean;
+            if (encoded.contains(inland ? "ocean" : "water") ||
+                (encoded.contains(inland ? "water" : "ocean") &&
+                 (!water_type || !read_water(encoded[inland ? "water" : "ocean"], ocean, inland)))) {
+                error = "Invalid water settings or water payload on the wrong node kind.";
                 return false;
             }
 

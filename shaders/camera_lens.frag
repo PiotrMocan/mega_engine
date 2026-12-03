@@ -1,26 +1,12 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#define VCR_WATER_FRAME_BINDING 13
+#include "water_frame.glsl"
 #include "ocean_surface.glsl"
 
 layout(location = 0) out vec4 outColor;
 layout(set = 0, binding = 5) uniform sampler2D hdrCopy;
 layout(set = 0, binding = 18) uniform sampler2D sceneDepth;
-layout(set = 0, binding = 13, std140) uniform Frame {
-    mat4 viewProjection;
-    mat4 inverseViewProjection;
-    vec4 globalRotation;
-    vec4 cameraPosition;
-    vec4 sunDirectionIntensity;
-    vec4 sunColorSkyYaw;
-    vec4 skyAmbient;
-    mat4 lightViewProjection;
-    vec4 shadowMapParameters;
-    mat4 unjitteredViewProjection;
-    mat4 previousUnjitteredViewProjection;
-    vec4 oceanParameters;
-    vec4 oceanColorDepth;
-    vec4 oceanDirectionTransparency;
-} frame;
 layout(push_constant) uniform Lens {
     vec4 extentNearFar;
     vec4 focusRadiusBloomWater;
@@ -49,12 +35,22 @@ vec3 shorelineReflection(vec2 pixel, vec3 color) {
     vec2 plane = frame.cameraPosition.xz + incident.xz *
         ((level - frame.cameraPosition.y) / min(incident.y, -0.00001));
     float footprint = max(length(dFdx(plane)), length(dFdy(plane)));
-    if (depth == 0.0 || incident.y >= 0.0 || abs(world.y - level) > 0.5 * frame.oceanParameters.z + 0.005)
-        return color;
-    vec3 wave = oceanSurface(world.xz, footprint, smoothstep(0.0, 0.10, -incident.y),
-                             frame.oceanParameters, frame.oceanDirectionTransparency.xy);
+    float eyeHeight = frame.cameraPosition.y-level;
+    float wavelength = 18.0*frame.oceanParameters.w;
+    float bound = 0.5*frame.oceanParameters.z;
+    float distanceToWater = length(world-frame.cameraPosition.xyz);
+    float rayPixel = max(length(dFdx(incident)),length(dFdy(incident)));
+    bool nearBreaker = eyeHeight > 0.0 && eyeHeight < bound && abs(incident.y) < 0.22 &&
+        bound/wavelength > 0.035 && distanceToWater <= 1.8*wavelength;
+    if (depth == 0.0 || (incident.y >= 0.0 && !nearBreaker) || abs(world.y-level) > bound+0.005) return color;
+    vec3 wave = oceanSurface(world.xz, footprint, smoothstep(0.0, 0.10, -incident.y), 0);
+    if (nearBreaker && (incident.y >= 0.0 || abs(world.y-level-wave.x) > 0.004)) {
+        footprint = rayPixel * distanceToWater;
+        wave = oceanSurface(world.xz,footprint,1.0,0);
+    }
     if (abs(world.y - level - wave.x) > 0.004) return color;
-    vec3 normal = normalize(vec3(-wave.y, 1.0, -wave.z));
+    vec2 slope = oceanShadingSlope(wave.yz, world.xz, footprint);
+    vec3 normal = normalize(vec3(-slope.x, 1.0, -slope.y));
     vec3 reflected = reflect(incident, normal);
     if (reflected.y <= 0.01) return color;
     float stepLength = 0.16;

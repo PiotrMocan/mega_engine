@@ -15,6 +15,7 @@ public:
             audio_.play_thunder(event->position, event->volume, event->duration, event->seed, frame.editor_preview);
         }
         const auto& weather = renderer_.weather();
+        audio_.set_water(renderer_.water_sound(audio_.listener_position()), frame.editor_preview);
         audio_.set_rain(renderer_.rain_active() ? weather.rainfall() : 0.0F, weather.rain().volume,
                         renderer_.rain_sheltered(), frame.editor_preview);
     }

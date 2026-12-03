@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cooked_audio_asset.hpp"
+#include "ocean_settings.hpp"
 #include "scene_components.hpp"
 #include "sound_cue_io.hpp"
 
@@ -186,6 +187,8 @@ public:
     AudioVoiceHandle play_thunder(glm::vec3 position, float volume, float duration_seconds,
                                   std::uint32_t seed, bool preview = false) noexcept;
     void stop_thunder() noexcept;
+    [[nodiscard]] glm::vec3 listener_position() const noexcept;
+    void set_water(WaterSoundMix mix, bool preview = false) noexcept;
     void set_rain(float intensity, float volume, bool sheltered, bool preview = false) noexcept;
 
     void stop_voice(
