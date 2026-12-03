@@ -1,4 +1,4 @@
-// The channel map stores bed transmission, wake/rapid energy and mouth coverage in RGB.
+// Channel RGBA: bed transmission, turbulent energy, wet footprint and clearance from solids.
 // One upper hemisphere per longitudinal station. RGB contains diffuse bank
 // reflectance weighted by coverage, and alpha is the visible fraction of sky.
 vec4 sampleStreamBanks(vec3 direction, float station) {
@@ -18,8 +18,11 @@ vec4 sampleStreamBanks(vec3 direction, float station) {
 vec4 flowingStream(vec3 p, vec3 surface, vec3 along, vec2 channelUv) {
     vec2 flow = normalize(along.xz + vec2(.00001,0));
     vec2 crossFlow = vec2(-flow.y, flow.x);
-    vec3 bed = texture(materialMetallicRoughnessTexture, channelUv).rgb;
-    float rough = bed.g;
+    vec4 bed = texture(materialMetallicRoughnessTexture, channelUv);
+    // RGB stream maps sample an alpha of one. Authored contact masks damp the last
+    // centimetres of water at the bank and in the lee of emergent stones.
+    float clearance = bed.a;
+    float rough = bed.g * mix(.19, 1.0, clearance);
     float speed = .46+1.25*rough;
     float phase = frame.surfaceSeconds*.31;
     float a=fract(phase), b=fract(phase+.5);
@@ -29,6 +32,7 @@ vec4 flowingStream(vec3 p, vec3 surface, vec3 along, vec2 channelUv) {
     float fine=mix(tidalNoise(p0*10.3+vec2(3,-2)),tidalNoise(p1*10.3+vec2(3,-2)),blend);
     float ripples=sin(dot(p.xz,flow)*15.0-frame.surfaceSeconds*speed*7.0+coarse*4.8);
     vec2 slope=flow*(ripples*(.018+.045*rough))+crossFlow*((coarse-.5)*.16+(fine-.5)*.065);
+    slope *= mix(.34,1.0,clearance);
     vec3 n=normalize(surface+vec3(slope.x,0,slope.y));
     vec3 view=normalize(frame.cameraPosition.xyz-p), sun=normalize(frame.sunDirectionIntensity.xyz);
     float facing=clamp(dot(n,view),0.0,1.0);
@@ -45,7 +49,7 @@ vec4 flowingStream(vec3 p, vec3 surface, vec3 along, vec2 channelUv) {
         // own shadow affects direct sunlight but cannot shadow its view of the sky.
         env=mix(env, env*banks.a+banks.rgb*diffuseLight, .90);
     }
-    float waterOpacity=.13+.47*(1.0-bed.r);
+    float waterOpacity=mix(.035,.13,clearance)+.47*(1.0-bed.r);
     vec3 water=inBaseColor.rgb*(lighting.skyHorizon.rgb*.46+light*.16);
     float flash=pow(max(dot(normalize(sun+view),n),0.0),mix(360.0,95.0,rough));
     vec3 sum=water*waterOpacity*(1.0-fresnel)+env*fresnel*(localBanks ? 1.0 : .26+.74*direct)+light*flash*.39;
@@ -75,5 +79,13 @@ vec4 flowingStream(vec3 p, vec3 surface, vec3 along, vec2 channelUv) {
     float aeration=smoothstep(.24,.93,rough);
     float foam=aeration*(.065+.57*smoothstep(.30,.78,clusters)*smoothstep(.30,.74,grains));
     vec3 bubbles=min(vec3(2.25), lighting.skyHorizon.rgb*lighting.skyZenith.w*.72+light*.29)*vec3(.82,.86,.77);
-    return vec4(mix(sum,bubbles,foam),mix(alpha,1.0,foam)) * bed.b;
+    // In thin water a ripple advances and drains over the uneven edge. Turbulent
+    // pockets can leave small strings of bubbles just inside the wetted gravel.
+    float shallow = 1.0-clearance;
+    float pulse = ripples*.55 + (fine-.5)*.9;
+    float coverage = clamp(bed.b + pulse*.48*bed.b*(1.0-bed.b)*shallow, 0.0, 1.0);
+    float collar = shallow*smoothstep(.42,.80,bed.b)*smoothstep(.24,.78,bed.g);
+    float flecks = smoothstep(.56,.83,grains)*smoothstep(.48,.72,clusters);
+    foam = clamp(foam + collar*flecks*.14, 0.0, 1.0);
+    return vec4(mix(sum,bubbles,foam),mix(alpha,1.0,foam)) * coverage;
 }

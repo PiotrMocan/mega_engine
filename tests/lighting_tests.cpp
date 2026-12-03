@@ -305,9 +305,16 @@ int main() {
                std::abs(system.clouds().coverage - 0.775F) < 0.001F, "shortest heading and smooth cloud blend");
         expect(std::abs(system.clouds().variation_chance - 0.40F) < 1e-5F &&
                std::abs(system.clouds().variation_amount - 0.70F) < 1e-5F, "variation controls blend independently");
+        const auto midway = system.clouds();
+        const double paused_x = system.offset_x(), paused_z = system.offset_z();
+        system.set_paused(true);
         system.set(weather);
+        system.advance(10);
+        expect(system.clouds() == midway && system.offset_x() == paused_x && system.offset_z() == paused_z,
+               "pausing preserves visible clouds, wind and the in-progress gradient blend");
+        system.set_paused(false);
         system.advance(2);
-        expect(system.clouds() == weather.clouds, "repeated target does not restart transition");
+        expect(system.clouds() == weather.clouds, "resuming finishes the existing transition");
         weather.clouds.enabled = false;
         system.set(weather);
         system.advance(2);
@@ -330,6 +337,16 @@ int main() {
         system.advance(1048576.0);
         expect(system.offset_x() == 4097.0, "wind wraps at the common period of all fields");
         expect(system.wrapped_travel_x() == 1048576.0, "a non-repeating front keeps moving across wind wrap");
+        system.set_paused(true);
+        weather.transition_seconds = 5;
+        weather.clouds.gradient_blend = 0.9F;
+        system.set(weather);
+        system.advance(4);
+        expect(system.clouds() == weather.clouds && system.offset_x() == 4097.0 &&
+               system.wrapped_travel_x() == 1048576.0, "paused edits update clouds in place");
+        system.set_paused(false);
+        system.advance(2);
+        expect(system.offset_x() == 4099.0, "clouds continue from their paused position");
         system.reset(weather);
         expect(system.offset_x() == 0 && system.wrapped_travel_x() == 0, "new runs restore the authored front");
     }

@@ -785,7 +785,7 @@ void append_weather_tools(Json& tools) {
     Json tools = Json::array();
     append_weather_tools(tools);
     tools.push_back(tool_definition("editor.weather.preview", "Preview scene weather",
-        "Start or stop the authored clouds, rain and storm in Edit mode. Restarting returns to the initial wind position.",
+        "Toggle cloud motion, rain and storms in Edit mode. Paused clouds stay visible and resume from the same wind position.",
         object_schema(Json{{"enabled", {{"type","boolean"}}}}, Json::array({"enabled"})), false, false, true));
     tools.push_back(tool_definition(
         "render.set_exposure", "Set scene exposure",

@@ -57,6 +57,7 @@ private:
         std::string message,
         std::string structured_json = "{}");
     void synchronize_gameplay_state();
+    void reset_scene_weather();
     void bind_game_ui_callbacks() noexcept;
     void update_gameplay(float delta_seconds);
     void update_scene_snapshot();

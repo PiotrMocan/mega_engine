@@ -77,8 +77,8 @@ public:
     [[nodiscard]] const CloudSettings& clouds() const noexcept { return current_; }
     [[nodiscard]] const StormSettings& storm() const noexcept { return storm_; }
     [[nodiscard]] const RainSettings& rain() const noexcept { return rain_; }
-    [[nodiscard]] float rainfall() const noexcept { return rain_.enabled ? rain_.intensity : 0; }
-    [[nodiscard]] float wetness() const noexcept { return wetness_; }
+    [[nodiscard]] float rainfall() const noexcept { return !paused_ && rain_.enabled ? rain_.intensity : 0; }
+    [[nodiscard]] float wetness() const noexcept { return paused_ ? 0.0F : wetness_; }
     [[nodiscard]] double rain_x() const noexcept { return rain_x_; }
     [[nodiscard]] double rain_z() const noexcept { return rain_z_; }
     [[nodiscard]] double rain_fall() const noexcept { return rain_fall_; }
@@ -88,6 +88,8 @@ public:
     // The noise tiles repeat, while a cloud front continues past each tile boundary.
     [[nodiscard]] double wrapped_travel_x() const noexcept { return travel_x_ - offset_x_; }
     [[nodiscard]] double wrapped_travel_z() const noexcept { return travel_z_ - offset_z_; }
+    void set_paused(bool paused) noexcept { paused_ = paused; }
+    [[nodiscard]] bool paused() const noexcept { return paused_; }
 
     void reset(const WeatherSettings& settings) noexcept {
         if (!valid_weather(settings)) return;
@@ -95,7 +97,7 @@ public:
         current_ = start_ = settings.clouds;
         storm_ = start_storm_ = settings.storm;
         rain_ = start_rain_ = settings.rain;
-        wetness_ = rainfall();
+        wetness_ = rain_.enabled ? rain_.intensity : 0.0F;
         rain_x_ = rain_z_ = rain_fall_ = rain_clock_ = 0;
         remaining_ = travel_x_ = travel_z_ = offset_x_ = offset_z_ = 0;
     }
@@ -107,12 +109,13 @@ public:
         start_rain_ = rain_;
         storm_.enabled = settings.storm.enabled;
         target_ = settings;
-        remaining_ = settings.transition_seconds;
+        // An edit to a paused preview is visible immediately at the frozen wind offset.
+        remaining_ = paused_ ? 0.0 : settings.transition_seconds;
         if (remaining_ == 0) { current_ = settings.clouds; storm_ = settings.storm; rain_ = settings.rain; }
     }
 
     void advance(double dt) noexcept {
-        if (!(dt > 0) || !std::isfinite(dt)) return;
+        if (paused_ || !(dt > 0) || !std::isfinite(dt)) return;
         if (remaining_ > 0) {
             remaining_ = std::max(0.0, remaining_ - dt);
             const auto& end = target_.clouds;
@@ -189,5 +192,6 @@ private:
     double remaining_ = 0;
     double offset_x_ = 0, offset_z_ = 0;
     double travel_x_ = 0, travel_z_ = 0;
+    bool paused_ = false;
 };
 } // namespace vcr

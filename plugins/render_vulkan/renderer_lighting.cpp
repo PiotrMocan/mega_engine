@@ -577,7 +577,7 @@ void VulkanRenderer::prepare_lighting(FrameContext &frame, const glm::mat4 &view
                      clouds.density * (1.0F + 0.80F * wet)};
     const float margin = clouds.variation_chance > 0 ? thickness * clouds.variation_amount : 0.0F;
     u.cloud_variation = {clouds.variation_chance, clouds.variation_amount, base - margin, base + thickness + margin};
-    if (clouds_active() && thunderstorm_.requested(storm)) {
+    if (!weather_.paused() && clouds_active() && thunderstorm_.requested(storm)) {
         if (!lighting_paused_) {
             const glm::mat3 rotation = glm::transpose(glm::mat3(view));
             thunderstorm_.advance(dt, storm, -(rotation * glm::vec3(view[3])), -rotation[2], base, thickness);

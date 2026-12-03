@@ -348,6 +348,10 @@ void Renderer::reset_weather(const WeatherSettings& weather) noexcept {
     state_->renderer.reset_weather(weather);
 }
 
+void Renderer::set_weather_paused(bool paused) noexcept {
+    state_->renderer.set_weather_paused(paused);
+}
+
 Thunderstorm& Renderer::thunderstorm() noexcept {
     return state_->renderer.thunderstorm();
 }

@@ -295,6 +295,10 @@ public:
         return true;
     }
     void reset_weather(const WeatherSettings& weather) noexcept { weather_.reset(weather); thunderstorm_.reset(); }
+    void set_weather_paused(bool paused) noexcept {
+        if (paused && !weather_.paused()) thunderstorm_.reset();
+        weather_.set_paused(paused);
+    }
     Thunderstorm& thunderstorm() noexcept { return thunderstorm_; }
     const Thunderstorm& thunderstorm() const noexcept { return thunderstorm_; }
     const StormSettings& current_storm() const noexcept { return weather_.storm(); }

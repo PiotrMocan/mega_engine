@@ -10941,11 +10941,10 @@ bool EditorUi::mcp_sequencer_set_playback(
     return true;
 }
 
-void EditorUi::set_weather_preview(bool enabled, const SceneDocument& scene, Renderer& renderer) {
-    if (weather_preview_ == enabled) return;
+void EditorUi::set_weather_preview(bool enabled, Renderer& renderer) {
     weather_preview_ = enabled;
     if (play_state_ == EditorPlayState::edit)
-        renderer.reset_weather(enabled ? scene.weather : WeatherSettings{});
+        renderer.set_weather_paused(!enabled);
 }
 
 void EditorUi::build_weather_panel(SceneDocument& scene, Renderer& renderer, const FlyCamera& camera) {
@@ -10958,7 +10957,8 @@ void EditorUi::build_weather_panel(SceneDocument& scene, Renderer& renderer, con
         bool clock_changed = false;
         bool preview = weather_preview_;
         ImGui::BeginDisabled(play_state_ != EditorPlayState::edit);
-        if (ImGui::Checkbox("Preview weather in Edit", &preview)) set_weather_preview(preview, scene, renderer);
+        if (ImGui::Checkbox("Preview weather in Edit", &preview)) set_weather_preview(preview, renderer);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Animate clouds, rain and storms. Uncheck to hold clouds at their current position.");
         ImGui::EndDisabled();
         ImGui::SeparatorText("Time of day");
         float hour = static_cast<float>(lighting.hour);
@@ -11051,7 +11051,7 @@ void EditorUi::build_weather_panel(SceneDocument& scene, Renderer& renderer, con
         changed |= ImGui::DragFloat("Thunder duration", &storm.thunder_duration, 0.1F, 0.5F, 15, "%.1f s", clamp);
         ImGui::BeginDisabled(!c.enabled || c.coverage <= 0 || c.density <= 0 || renderer.thunderstorm().running());
         if (ImGui::Button("Start simulation")) {
-            if (play_state_ == EditorPlayState::edit) set_weather_preview(true, scene, renderer);
+            if (play_state_ == EditorPlayState::edit) set_weather_preview(true, renderer);
             renderer.thunderstorm().set_override(true);
         }
         ImGui::EndDisabled();

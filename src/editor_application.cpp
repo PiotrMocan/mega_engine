@@ -774,7 +774,7 @@ void EditorApplication::initialize(const CliOptions& options) {
     }
     static_cast<void>(renderer_.set_tone_mapper(
         resolve_scene_tone_mapper(options, scene_.tone_mapper)));
-    renderer_.reset_weather(ui_.weather_playback_enabled() ? scene_.weather : WeatherSettings{});
+    reset_scene_weather();
     if (!renderer_.set_fog_settings(resolve_scene_fog(options, scene_.fog))) {
         fatal("Invalid fog settings or unsupported sampled depth/HDR blending");
     }
@@ -959,7 +959,7 @@ void EditorApplication::main_loop(FramePlugins& plugins) {
             if (!renderer_.set_subsurface_mode(
                     resolve_scene_subsurface(options_, scene_.subsurface)))
                 fatal("Scene subsurface mode is invalid.");
-            renderer_.reset_weather(ui_.weather_playback_enabled() ? scene_.weather : WeatherSettings{});
+            reset_scene_weather();
             if (!renderer_.set_fog_settings(resolve_scene_fog(options_, scene_.fog)))
                 fatal("Scene fog is unavailable on this GPU or invalid.");
             submitted_scene_revision_ = 0U;
@@ -1066,8 +1066,8 @@ void EditorApplication::main_loop(FramePlugins& plugins) {
         FrameTimings timings{};
         const std::uint64_t viewport_generation_before =
             renderer_.editor_viewport_generation();
+        renderer_.set_weather(scene_.weather);
         if (ui_.weather_playback_enabled()) {
-            renderer_.set_weather(scene_.weather);
             renderer_.update_rain_shelters(scene_, camera_.position());
         }
         const bool rendered = renderer_.draw_frame(
@@ -1228,6 +1228,11 @@ void EditorApplication::bind_game_ui_callbacks() noexcept {
     gameplay_.game_ui().set_host_callbacks(callbacks);
 }
 
+void EditorApplication::reset_scene_weather() {
+    renderer_.set_weather_paused(!ui_.weather_playback_enabled());
+    renderer_.reset_weather(scene_.weather);
+}
+
 void EditorApplication::synchronize_gameplay_state() {
     const EditorPlayState requested_state = ui_.play_state();
     if (requested_state == observed_play_state_) {
@@ -1334,7 +1339,7 @@ void EditorApplication::synchronize_gameplay_state() {
     }
 
     if (requested_state == EditorPlayState::edit || observed_play_state_ == EditorPlayState::edit) {
-        renderer_.reset_weather(ui_.weather_playback_enabled() ? scene_.weather : WeatherSettings{});
+        reset_scene_weather();
         audio_engine_.stop_thunder();
     }
     observed_play_state_ = requested_state;
@@ -3886,12 +3891,12 @@ void EditorApplication::execute_mcp_command(
             fail("Weather preview requires Edit mode");
             return;
         }
-        ui_.set_weather_preview(command.enabled, scene_, renderer_);
+        ui_.set_weather_preview(command.enabled, renderer_);
         succeed("Weather preview updated", weather_state(scene_, renderer_));
         return;
     case McpCommandType::weather_simulate:
         if (command.enabled && ui_.play_state() == EditorPlayState::edit)
-            ui_.set_weather_preview(true, scene_, renderer_);
+            ui_.set_weather_preview(true, renderer_);
         renderer_.thunderstorm().set_override(command.enabled);
         if (!command.enabled) audio_engine_.stop_thunder();
         succeed("Weather simulation updated", weather_state(scene_, renderer_));
@@ -3907,7 +3912,7 @@ void EditorApplication::execute_mcp_command(
                     ui_.checkpoint_scene(scene_);
                     scene_.mark_content_changed();
                 }
-            }, error, ui_.weather_playback_enabled())) {
+            }, error)) {
             fail(std::move(error));
             return;
         }
