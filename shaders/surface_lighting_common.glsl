@@ -185,11 +185,9 @@ PbrLightingComponents evaluateLitSurfaceComponents(
             worldPosition, geomNormal, normal, lightDirection, rawVisibility,
             materialModel, subsurfaceProfile, subsurfaceStrength);
     }
-    const float visibility = (materialModel == 2u && subsurfaceProfile == 4u)
-        ? mix(rawVisibility, transmissionVisibility, 0.28 * clamp(subsurfaceStrength, 0.0, 1.0))
-        : rawVisibility;
     vec3 diffuseAmbient = frame.skyAmbient.rgb * frame.skyAmbient.a;
     vec3 backDiffuseAmbient = diffuseAmbient;
+    float skyVisibility = 1.0;
     if (lighting.options.x > 0.5) {
         diffuseAmbient = dynamicSkyHemisphereAmbient(normal);
         backDiffuseAmbient = (materialModel == 2u && subsurfaceProfile != 0u && subsurfaceStrength > 0.0)
@@ -197,7 +195,9 @@ PbrLightingComponents evaluateLitSurfaceComponents(
             : diffuseAmbient;
     }
     if (voxelGiCompiled && lighting.options.y > 0.5) {
-        diffuseAmbient = voxelDiffuse(worldPosition, normal);
+        vec4 indirect = voxelDiffuse(worldPosition, normal);
+        diffuseAmbient = indirect.rgb;
+        skyVisibility = indirect.a;
         if (materialModel == 2u && subsurfaceProfile == 4u && subsurfaceStrength > 0.0) {
             backDiffuseAmbient = voxelBackTranslucency(worldPosition, -normal);
         } else {
@@ -214,7 +214,7 @@ PbrLightingComponents evaluateLitSurfaceComponents(
             1.0);
     const vec3 environmentRadiance =
         sampleEnvironment(normal, viewDirection, roughness)
-        * frame.skyAmbient.a;
+        * (frame.skyAmbient.a * skyVisibility);
     PbrLightingComponents lightingComponents = evaluatePbrLightingSubsurfaceComponents(
         clampedBaseColor,
         materialParameters,
@@ -225,7 +225,7 @@ PbrLightingComponents evaluateLitSurfaceComponents(
         diffuseAmbient,
         backDiffuseAmbient,
         environmentRadiance,
-        visibility,
+        rawVisibility,
         transmissionVisibility,
         dielectricF0,
         materialModel,

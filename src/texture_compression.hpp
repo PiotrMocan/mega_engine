@@ -13,6 +13,8 @@ namespace vcr {
 
 inline constexpr std::size_t vcrtex_header_bytes = 40U;
 
+[[nodiscard]] TextureAlphaDistribution texture_alpha_distribution(const CookedTextureAsset& texture) noexcept;
+
 /// Selects the GPU block-compressed format appropriate for a shipped texture's semantic.
 [[nodiscard]] CookedTexturePixelFormat select_shipped_texture_format(
     CookedTextureSemantic semantic) noexcept;

@@ -13,6 +13,13 @@ namespace vcr {
 
 inline constexpr std::uint32_t cooked_texture_schema_version = 1U;
 
+// Equal-probability samples of mip-zero alpha for coarse voxel coverage.
+struct TextureAlphaDistribution {
+    std::array<std::uint8_t, 32> quantiles{};
+    TextureAlphaDistribution() noexcept { quantiles.fill(255); }
+    [[nodiscard]] float coverage(float cutoff) const noexcept;
+};
+
 enum class CookedTextureSemantic : std::uint8_t {
     unspecified,
     base_color,

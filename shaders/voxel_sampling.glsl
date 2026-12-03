@@ -16,15 +16,17 @@ vec4 voxelCone(vec3 startUv,vec3 stepUv) {
     }
     return vec4(light,transmission);
 }
-vec3 voxelDiffuse(vec3 position,vec3 normal) {
+// RGB is diffuse irradiance; A is the unoccluded fraction of the sky hemisphere.
+vec4 voxelDiffuse(vec3 position,vec3 normal) {
     float invExtent=1.0/lighting.volumeParameters.x;
     vec3 volumePosition=(position-lighting.volumeOriginCell.xyz)*invExtent;
     vec3 edge=min(volumePosition,vec3(1)-volumePosition);
     float edgeDistance=min(edge.x,min(edge.y,edge.z));
-    vec3 fallback=(lighting.skyZenith.rgb+lighting.skyHorizon.rgb)*0.175*lighting.skyZenith.w;
+    vec3 sky=dynamicSkyHemisphereAmbient(normal);
+    float intensity=lighting.options.z;
     // Outside the cache there is no voxel visibility or radiance to integrate.
     // Fade over two cells to avoid a hard seam when the camera recenters it.
-    if(edgeDistance<=0) return fallback;
+    if(edgeDistance<=0) return vec4(sky*intensity,1.0);
     vec3 tangent=normalize(cross(normal,abs(normal.y)<0.95?vec3(0,1,0):vec3(0,0,1)));
     vec3 bitangent=cross(normal,tangent);
     const float invSqrt2=0.70710678;
@@ -32,14 +34,16 @@ vec3 voxelDiffuse(vec3 position,vec3 normal) {
         (normal+bitangent)*invSqrt2,(normal-bitangent)*invSqrt2);
     float cellUv=lighting.volumeOriginCell.w*invExtent;
     vec3 startUv=volumePosition+normal*cellUv;
-    vec3 coneSum=vec3(0),skySum=vec3(0);
+    vec3 bounce=vec3(0);
+    float skyVisibility=0.0;
     for(int i=0;i<5;++i) {
         vec4 cone=voxelCone(startUv,directions[i]*cellUv);
-        coneSum+=cone.rgb;
-        skySum+=dynamicSkyBackground(directions[i])*cone.a*lighting.skyZenith.w;
+        bounce+=cone.rgb;
+        skyVisibility+=cone.a;
     }
-    vec3 indirect=coneSum*(3.14159265359*lighting.options.z)+skySum*0.35;
-    return mix(fallback,indirect*0.2,smoothstep(0,2.0/lighting.volumeParameters.y,edgeDistance));
+    float cacheWeight=smoothstep(0,2.0/lighting.volumeParameters.y,edgeDistance);
+    skyVisibility=mix(1.0,skyVisibility*0.2,cacheWeight);
+    return vec4((sky*skyVisibility+bounce*(3.14159265359*0.2*cacheWeight))*intensity,skyVisibility);
 }
 vec3 voxelBackTranslucency(vec3 position,vec3 backNormal) {
     float invExtent=1.0/lighting.volumeParameters.x;
@@ -47,7 +51,7 @@ vec3 voxelBackTranslucency(vec3 position,vec3 backNormal) {
     vec3 edge=min(volumePosition,vec3(1)-volumePosition);
     float edgeDistance=min(edge.x,min(edge.y,edge.z));
     vec3 fallback=dynamicSkyHemisphereAmbient(backNormal);
-    if(edgeDistance<=0) return fallback;
+    if(edgeDistance<=0) return fallback*lighting.options.z;
     float cellUv=lighting.volumeOriginCell.w*invExtent;
     vec3 sampleUv=clamp(
         volumePosition+backNormal*(cellUv*2.0),
@@ -55,8 +59,7 @@ vec3 voxelBackTranslucency(vec3 position,vec3 backNormal) {
         vec3(1.0-0.5/lighting.volumeParameters.y));
     vec4 sampleValue=textureLod(voxelRadiance,sampleUv,2.25);
     float skyVisibility=1.0-clamp(sampleValue.a,0.0,1.0);
-    vec3 indirect=sampleValue.rgb*(3.14159265359*lighting.options.z*2.2)
-        +dynamicSkyBackground(backNormal)*(skyVisibility*1.75*lighting.skyZenith.w);
-    return mix(fallback,indirect*0.2,smoothstep(0,2.0/lighting.volumeParameters.y,edgeDistance));
+    vec3 indirect=fallback*skyVisibility+sampleValue.rgb*(3.14159265359*0.44);
+    return mix(fallback,indirect,smoothstep(0,2.0/lighting.volumeParameters.y,edgeDistance))*lighting.options.z;
 }
 #endif

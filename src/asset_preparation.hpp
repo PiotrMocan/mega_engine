@@ -18,6 +18,7 @@ struct PreparedTexture {
     std::string path, error;
     std::optional<CookedTextureAsset> texture;
     glm::vec3 average_linear{1};
+    TextureAlphaDistribution alpha_distribution{};
     std::vector<std::uint8_t> mip_chain_rgba{};
     std::vector<std::size_t> mip_byte_offsets{};
 };

@@ -12953,8 +12953,15 @@ void EditorUi::build_performance(
     if (ImGui::Checkbox("Voxel indirect lighting", &lighting.voxel_gi)) {
         lighting_changed = true;
     }
-    lighting_changed |=
-        ImGui::SliderFloat("Indirect intensity", &lighting.gi_strength, 0, 2, "%.2f");
+    ImGui::BeginDisabled(!lighting.voxel_gi);
+    if (ImGui::SliderFloat("Indirect intensity", &lighting.gi_strength, 0, 4, "%.2f", ImGuiSliderFlags_AlwaysClamp))
+        static_cast<void>(renderer.set_lighting_settings(lighting));
+    // Preview through the lighting uniform throughout the drag. Publish one
+    // scene edit and undo checkpoint when the user releases the control.
+    lighting_changed |= ImGui::IsItemDeactivatedAfterEdit() &&
+        (!scene.lighting || scene.lighting->gi_strength != lighting.gi_strength);
+    ImGui::SetItemTooltip("Scales diffuse skylight and bounced light. 0 removes them. 1 is the default.");
+    ImGui::EndDisabled();
     ImGui::EndDisabled();
     if (lighting_changed) {
         if (!lighting.dynamic) {

@@ -125,6 +125,77 @@ bool VegetationSurfacePicker::build(GeneratedVegetationAsset asset, std::string&
     return true;
 }
 
+bool VegetationSurfacePicker::bake_sky_visibility(GeneratedVegetationAsset& asset, std::string& error) {
+    VegetationSurfacePicker picker;
+    if (!picker.build(std::move(asset), error)) return false;
+    auto& plant = picker.asset_;
+    const auto& model = plant.lod_models.front();
+    auto& orm = plant.foliage_orm;
+    const bool palm = plant.recipe.archetype == VegetationArchetype::palm_tree;
+    const glm::ivec2 tiles = palm ? glm::ivec2(1, 8) : glm::ivec2(4, 4);
+    constexpr int side = 5;
+    struct Sample { float open = 0.0F, weight = 0.0F; };
+    std::array<Sample, 16 * side * side> field{};
+    // UV islands are shared by all LODs. Interpolate within each tile so the
+    // density of a neighboring species variant cannot bleed across the gutter.
+    const auto visit_field = [&](glm::vec2 uv, auto&& visit) {
+        const auto grid = glm::clamp(uv, glm::vec2(0), glm::vec2(0.999999F)) * glm::vec2(tiles);
+        const auto tile = glm::ivec2(grid);
+        const auto coord = glm::fract(grid) * float(side - 1);
+        const auto lower = glm::ivec2(coord);
+        const auto frac = glm::fract(coord);
+        const int base = (tile.y * tiles.x + tile.x) * side * side;
+        for (int y = 0; y <= 1; ++y) for (int x = 0; x <= 1; ++x) {
+            const int col = std::min(lower.x + x, side - 1), row = std::min(lower.y + y, side - 1);
+            visit(field[base + row * side + col], (x ? frac.x : 1 - frac.x) * (y ? frac.y : 1 - frac.y));
+        }
+    };
+    constexpr unsigned ray_count = 8;
+    const float bias = std::max(1.e-4F, glm::length(plant.bounds.extent) * 0.0001F);
+    for (const auto& sub : model.submeshes) {
+        if ((model.materials[sub.material_index].coverage & material_coverage_alpha_mask_bit) == 0U) continue;
+        const std::size_t triangles = sub.index_count / 3;
+        const std::size_t probes = std::min<std::size_t>(4096, triangles * 8);
+        for (std::size_t i = 0; i < probes; ++i) {
+            const auto first = sub.first_index + 3 * (i * triangles / probes);
+            const auto& a = model.vertices[model.indices[first]];
+            const auto& b = model.vertices[model.indices[first + 1]];
+            const auto& c = model.vertices[model.indices[first + 2]];
+            // Deterministic stratification on the triangle and cosine-weighted upper hemisphere.
+            const auto sample = static_cast<unsigned>(i + 1);
+            const float r = std::sqrt(float((sample * 2654435761U) >> 8) / 16777216.0F);
+            const float t = float((sample * 2246822519U) >> 8) / 16777216.0F;
+            const glm::vec3 bary(1 - r, r * (1 - t), r * t);
+            const auto world = bary.x * position(a) + bary.y * position(b) + bary.z * position(c);
+            const auto uv_of = [](const CookedModelVertex& v) { return glm::vec2(v.texcoord[0], 1 - v.texcoord[1]); };
+            const auto uv = bary.x * uv_of(a) + bary.y * uv_of(b) + bary.z * uv_of(c);
+            float open = 0;
+            for (unsigned j = 0; j < ray_count; ++j) {
+                const float y = std::sqrt((float(j) + 0.5F) / ray_count);
+                const float radius = std::sqrt(1 - y * y);
+                const float angle = float(j) * 2.39996323F + t * 6.28318531F;
+                const glm::vec3 dir(radius * std::cos(angle), y, radius * std::sin(angle));
+                if (!picker.pick(world + dir * bias, dir, 0)) open += 1.0F / ray_count;
+            }
+            visit_field(uv, [open](Sample& cell, float weight) { cell.open += weight * open; cell.weight += weight; });
+        }
+    }
+    for (std::uint32_t y = 0; y < orm.height; ++y) for (std::uint32_t x = 0; x < orm.width; ++x) {
+        const glm::vec2 uv((float(x) + 0.5F) / float(orm.width), (float(y) + 0.5F) / float(orm.height));
+        float open = 0, total = 0;
+        visit_field(uv, [&](const Sample& cell, float weight) {
+            if (cell.weight > 0) { open += weight * cell.open / cell.weight; total += weight; }
+        });
+        if (total > 0) {
+            auto& channel = orm.pixels[(std::size_t{y} * orm.width + x) * 4];
+            const float visibility = glm::clamp(open / total, 0.0F, 1.0F);
+            channel = static_cast<std::uint8_t>(std::lround(channel * glm::mix(1.0F, visibility, plant.recipe.crown_ao)));
+        }
+    }
+    asset = std::move(plant);
+    return true;
+}
+
 glm::vec3 VegetationSurfaceHit::position_at(float wind_seconds) const noexcept {
     if (blade == UINT32_MAX || wind_seconds <= 0) return reference_position;
     const auto delta = evaluate_gpu_grass_blade(blade, 0.5F, 1, wind_seconds).position - rest_tip;

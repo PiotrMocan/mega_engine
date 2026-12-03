@@ -1,4 +1,5 @@
 #include "vegetation_generator.hpp"
+#include "vegetation_surface_picker.hpp"
 
 #include "cooked_texture_asset.hpp"
 #include "gpu_grass.hpp"
@@ -1058,12 +1059,11 @@ struct EvaluatedClusterAppearance {
     base_col.g = std::clamp(base_col.g + jit * 0.72F, 0.02F, 0.98F);
     base_col.b = std::clamp(base_col.b - jit * 0.42F, 0.02F, 0.98F);
 
-    // Crown interior ambient occlusion darkening
+    // Keep pigment independent of how much sky the cluster sees.
     const float outer_ao = glm::mix(
         1.0F - 0.58F * recipe.crown_ao,
         1.0F,
         std::clamp(radial_01 * 0.72F + h * 0.34F, 0.0F, 1.0F));
-    base_col *= outer_ao;
     out.ao = outer_ao;
 
     float prune_accum = 0.0F;
@@ -1111,8 +1111,9 @@ void build_tile_palette(
     const auto style_dist_sq = [](const FoliageClusterSpec& a, const FoliageClusterSpec& b) noexcept {
         const glm::vec3 d = a.color_srgb - b.color_srgb;
         const float dd = a.dryness - b.dryness;
+        const float da = a.ao_factor - b.ao_factor;
         const float sd = (a.is_dry_skirt != b.is_dry_skirt) ? 2.5F : 0.0F;
-        return glm::dot(d, d) + dd * dd * 0.65F + sd;
+        return glm::dot(d, d) + dd * dd * 0.65F + da * da * 0.35F + sd;
     };
 
     std::array<std::size_t, MaxTiles> chosen_indices{};
@@ -1160,10 +1161,7 @@ void build_tile_palette(
         std::uint32_t best_tile = 0U;
         float best_d2 = std::numeric_limits<float>::max();
         for (std::uint32_t t = 0U; t < static_cast<std::uint32_t>(chosen_count); ++t) {
-            const glm::vec3 diff = cluster.color_srgb - out_tiles[t].color_srgb;
-            const float dd = cluster.dryness - out_tiles[t].dryness;
-            const float sd = (cluster.is_dry_skirt != out_tiles[t].dry_skirt) ? 2.5F : 0.0F;
-            const float d2 = glm::dot(diff, diff) + dd * dd * 0.65F + sd;
+            const float d2 = style_dist_sq(cluster, clusters[chosen_indices[t]]);
             if (d2 < best_d2) {
                 best_d2 = d2;
                 best_tile = t;
@@ -2518,7 +2516,7 @@ void generate_foliage_textures(
             for (std::uint32_t x = 0U; x < tile_w; ++x) {
                 const std::size_t p = static_cast<std::size_t>(y) * tile_w + x;
                 const std::size_t dst_idx = dst_row + static_cast<std::size_t>(x) * 4U;
-                out_orm.pixels[dst_idx + 0U] = to_unorm8(canvas.ao[p]);
+                out_orm.pixels[dst_idx + 0U] = to_unorm8(canvas.ao[p] * style.ao * style.ao);
                 out_orm.pixels[dst_idx + 1U] = to_unorm8(canvas.rough[p]);
                 out_orm.pixels[dst_idx + 2U] = 0U;
                 out_orm.pixels[dst_idx + 3U] = 255U;
@@ -5701,6 +5699,8 @@ bool generate_vegetation_asset(
 
         out_asset.bounds = compute_vertex_bounds(out_asset.lod_models[0].vertices);
         out_asset.lod_models[0].collision = build_collision_for_asset(recipe, out_asset.bounds);
+        if (any_foliage && recipe.crown_ao > 0.0F &&
+            !VegetationSurfacePicker::bake_sky_visibility(out_asset, error)) return false;
     }
 
     // Build optimization report

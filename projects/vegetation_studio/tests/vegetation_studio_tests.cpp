@@ -162,6 +162,36 @@ bool test_visible_brush_surface() {
     return true;
 }
 
+bool test_leaf_sky_visibility() {
+    GeneratedVegetationAsset plant;
+    plant.recipe.crown_ao = 1;
+    plant.foliage_atlas = {64, 64, std::vector<std::uint8_t>(64 * 64 * 4, 255)};
+    plant.foliage_orm = plant.foliage_atlas;
+    auto& model = plant.lod_models.front();
+    model.materials.emplace_back().coverage = 3U | (32768U << 16U);
+    const auto card = [&](float x, float y, float size, float u) {
+        const auto first = static_cast<std::uint32_t>(model.vertices.size());
+        for (const auto corner : {glm::vec2(-1,-1), glm::vec2(1,-1), glm::vec2(1,1), glm::vec2(-1,1)})
+            model.vertices.push_back({.position = {x + size * corner.x, y, size * corner.y}, .texcoord = {u, 0.875F}});
+        for (auto index : {0U,1U,2U,0U,2U,3U}) model.indices.push_back(first + index);
+    };
+    card(0, 0, 0.3F, 0.125F);
+    card(20, 0, 0.3F, 0.375F);
+    card(0, 0.2F, 3.0F, 0.625F);
+    model.submeshes.push_back({.index_count = model.indices.size()});
+    auto cutout = plant;
+    for (unsigned y = 0; y < 16; ++y) for (unsigned x = 32; x < 48; ++x)
+        cutout.foliage_atlas.pixels[(y * 64 + x) * 4 + 3] = 0;
+    std::string error;
+    if (!expect(VegetationSurfacePicker::bake_sky_visibility(plant, error) &&
+                VegetationSurfacePicker::bake_sky_visibility(cutout, error), error)) return false;
+    const auto shaded = (8 * 64 + 8) * 4, exposed = (8 * 64 + 24) * 4;
+    return expect(plant.foliage_orm.pixels[shaded] < 16 && plant.foliage_orm.pixels[exposed] == 255 &&
+        cutout.foliage_orm.pixels[shaded] == 255 && plant.foliage_orm.pixels[shaded + 1] == 255 &&
+        plant.foliage_orm.pixels[shaded + 2] == 255,
+        "An opaque upper leaf shelters the lower leaf; a hole transmits the sky and preserves roughness/metallic");
+}
+
 bool test_all_presets_and_lods() {
     const auto& presets = vegetation_presets();
     if (!expect(presets.size() == 20U, "Expected 20 curated vegetation presets.")) {
@@ -898,6 +928,7 @@ int main() {
                 "A reopened recipe supports individual dabs without reviving another document.")) return 1;
     }
     if (!test_visible_brush_surface()) return 1;
+    if (!test_leaf_sky_visibility()) return 1;
     if (!test_all_presets_and_lods()) {
         return 1;
     }

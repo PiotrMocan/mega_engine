@@ -323,6 +323,7 @@ PreparedModel prepare_model_asset(std::filesystem::path root, std::string path,
             } else {
                 result.upload_bytes += decoded->pixels.size() + 256;
                 entry.average_linear = compute_texture_average_linear(*decoded);
+                entry.alpha_distribution = texture_alpha_distribution(*decoded);
                 entry.texture = std::move(decoded).value();
                 if (build_mips_if_partial_alpha &&
                     entry.texture->pixel_format == CookedTexturePixelFormat::rgba8_unorm) {
@@ -459,6 +460,7 @@ BatchPreparedAssets prepare_model_assets_batch(
             } else {
                 std::size_t tex_upload_bytes = decoded->pixels.size() + 256U;
                 entry.average_linear = compute_texture_average_linear(*decoded);
+                entry.alpha_distribution = texture_alpha_distribution(*decoded);
                 entry.texture = std::move(decoded).value();
                 if (job.needs_mips &&
                     entry.texture->pixel_format == CookedTexturePixelFormat::rgba8_unorm) {

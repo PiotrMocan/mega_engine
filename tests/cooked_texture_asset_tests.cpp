@@ -582,6 +582,24 @@ void test_asset_pak(const std::filesystem::path& temp_base) {
 } // namespace
 
 int main() {
+    {
+        vcr::CookedTextureAsset leaves;
+        leaves.width = leaves.height = 16;
+        leaves.semantic = vcr::CookedTextureSemantic::base_color;
+        for (unsigned i = 0; i < 256; ++i) leaves.pixels.insert(leaves.pixels.end(),
+            {16, 64, 8, static_cast<std::uint8_t>(i % 16U < 4U ? 255 : 0)});
+        const auto raw = vcr::texture_alpha_distribution(leaves);
+        expect(raw.coverage(0.5F) == 0.25F && raw.coverage(0.0F) == 1.0F && raw.coverage(1.1F) == 0.0F,
+            "Voxel coverage follows the cutout threshold on a quarter-covered leaf atlas");
+        std::vector<std::uint8_t> container;
+        std::uint32_t levels = 0;
+        std::string error;
+        vcr::CookedTextureAsset cooked;
+        expect(vcr::cook_texture_to_vcrtex(leaves, 0.5F, vcr::CookedTexturePixelFormat::bc7_unorm, container, levels, error) &&
+            vcr::decode_vcrtex_bytes(container, vcr::CookedTexturePixelFormat::bc7_unorm, {}, cooked, error) &&
+            vcr::texture_alpha_distribution(cooked).coverage(0.5F) == raw.coverage(0.5F),
+            "Shipping BC7 and source leaves must occlude the same fraction of a voxel");
+    }
     TemporaryDirectory temporary;
     expect(!temporary.path().empty(), "temporary directory is created");
     if (temporary.path().empty()) {

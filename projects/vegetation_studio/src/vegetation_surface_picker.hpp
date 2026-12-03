@@ -25,6 +25,7 @@ public:
     VegetationSurfacePicker& operator=(const VegetationSurfacePicker&) = delete;
 
     bool build(GeneratedVegetationAsset asset, std::string& error);
+    static bool bake_sky_visibility(GeneratedVegetationAsset& asset, std::string& error);
     const GeneratedVegetationAsset& asset() const noexcept { return asset_; }
     std::optional<VegetationSurfaceHit> pick(glm::vec3 origin, glm::vec3 direction, float wind_seconds) noexcept;
 

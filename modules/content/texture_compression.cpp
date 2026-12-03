@@ -740,6 +740,52 @@ bool decode_vcrtex_bytes(
     return true;
 }
 
+float TextureAlphaDistribution::coverage(float cutoff) const noexcept {
+    const auto passing = std::lower_bound(quantiles.begin(), quantiles.end(), cutoff * 255.0F);
+    return static_cast<float>(quantiles.end() - passing) / static_cast<float>(quantiles.size());
+}
+
+TextureAlphaDistribution texture_alpha_distribution(const CookedTextureAsset& texture) noexcept {
+    using F = CookedTexturePixelFormat;
+    TextureAlphaDistribution result;
+    const auto format = texture.pixel_format;
+    if ((texture.semantic != CookedTextureSemantic::base_color && texture.semantic != CookedTextureSemantic::unspecified) ||
+        texture.width == 0 || texture.height == 0 ||
+        (format != F::rgba8_unorm && format != F::bc7_unorm && format != F::bc1_rgba && format != F::bc2 && format != F::bc3))
+        return result;
+    const auto stride = std::max<std::uint64_t>(texture.row_stride_bytes, 4ULL * texture.width);
+    const auto blocks_x = (static_cast<std::uint64_t>(texture.width) + 3U) / 4U;
+    const auto bytes = texture_block_byte_size(format);
+    std::array<std::uint8_t, 1024> samples{};
+    for (unsigned i = 0; i < samples.size(); ++i) {
+        // Stratify in both axes, with a deterministic sub-cell offset to avoid
+        // aligning the probes with a tiled atlas or narrow parallel needles.
+        const std::uint32_t hash = (i * 747796405U + 2891336453U) * 277803737U;
+        const auto x = ((i % 32U) * 256U + (hash >> 24U)) * static_cast<std::uint64_t>(texture.width) / 8192U;
+        const auto y = ((i / 32U) * 256U + ((hash >> 12U) & 255U)) * static_cast<std::uint64_t>(texture.height) / 8192U;
+        if (format == F::rgba8_unorm) {
+            if (y > texture.pixels.size() / stride) return result;
+            const std::uint64_t offset = y * stride;
+            if (offset > texture.pixels.size() || 4U * (x + 1U) > texture.pixels.size() - offset) return result;
+            samples[i] = texture.pixels[static_cast<std::size_t>(offset + 4U * x + 3U)];
+        } else {
+            const auto index = (y / 4U) * blocks_x + x / 4U;
+            if (index >= texture.pixels.size() / bytes) return result;
+            alignas(8) std::array<std::uint8_t, 16> block{};
+            std::memcpy(block.data(), texture.pixels.data() + index * bytes, bytes);
+            std::array<RgbaPixel, 16> decoded{};
+            if (format == F::bc7_unorm) bcdec_bc7(block.data(), decoded.data(), 16);
+            else if (format == F::bc1_rgba) bcdec_bc1(block.data(), decoded.data(), 16);
+            else if (format == F::bc2) bcdec_bc2(block.data(), decoded.data(), 16);
+            else bcdec_bc3(block.data(), decoded.data(), 16);
+            samples[i] = decoded[(y % 4U) * 4U + x % 4U].a;
+        }
+    }
+    std::sort(samples.begin(), samples.end());
+    for (std::size_t i = 0; i < result.quantiles.size(); ++i) result.quantiles[i] = samples[i * 32U + 16U];
+    return result;
+}
+
 bool decode_bc_mip0_to_rgba8(
     const CookedTextureAsset& texture,
     std::vector<std::uint8_t>& out_rgba8,

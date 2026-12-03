@@ -628,6 +628,7 @@ private:
         std::array<std::uint32_t, model_lod_count> lod_vertex_end{};
         std::uint32_t gi_first = 0, gi_count = 0;
         glm::vec3 gi_albedo{1};
+        TextureAlphaDistribution gi_alpha{};
         std::array<std::uint32_t, model_lod_count> lod_first{};
         std::array<std::uint32_t, model_lod_count> lod_count{};
         std::array<float, model_lod_count> lod_error{};
@@ -699,6 +700,7 @@ private:
 
     struct EditorTextureAsset {
         glm::vec3 average_linear{1};
+        TextureAlphaDistribution alpha_distribution{};
         std::string relative_path{};
         GpuTexture texture{};
         CookedTextureSemantic semantic =
@@ -960,6 +962,7 @@ private:
     LocalLightStatistics local_light_statistics_{};
     VoxelSceneTracker voxel_scene_{};
     glm::vec4 gi_last_sun_{}, gi_last_sun_color_{};
+    glm::vec4 gi_last_sky_zenith_{}, gi_last_sky_horizon_{};
     std::uint32_t voxel_job_index_ = 0, voxel_job_triangle_ = 0, voxel_triangle_count_ = 0;
     std::uint32_t voxel_triangle_capacity_ = 0;
     std::uint32_t voxel_batch_triangles_ = 0;

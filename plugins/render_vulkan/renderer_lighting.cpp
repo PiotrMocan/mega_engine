@@ -69,6 +69,9 @@ bool VulkanRenderer::set_lighting_settings(LightingSettings settings) noexcept {
     }
     if (settings.gi_extent != lighting_settings_.gi_extent)
         gi_scene_revision_ = 0;
+    if (settings.voxel_gi != lighting_settings_.voxel_gi ||
+        (settings.voxel_gi && settings.gi_strength != lighting_settings_.gi_strength))
+        invalidate_temporal_history();
     gi_light_elapsed_ = 1000;
     lighting_settings_ = settings;
     return true;
@@ -434,8 +437,8 @@ std::size_t VulkanRenderer::gi_model_upload_bytes(const PreparedModel &prepared)
 void VulkanRenderer::snapshot_voxel_scene() {
     voxel_scene_.begin_snapshot();
     const auto append = [&](std::uint32_t first, std::uint32_t count, std::uint32_t record,
-                            glm::vec3 albedo = glm::vec3(1)) {
-        if (!count)
+                            glm::vec3 albedo = glm::vec3(1), float coverage = 1.0F) {
+        if (!count || coverage <= 0.0F)
             return;
         const auto &metadata = scene_metadata_[record];
         const auto &instance = editor_scene_instances_[record];
@@ -444,8 +447,8 @@ void VulkanRenderer::snapshot_voxel_scene() {
                 ? runtime_transforms_.current(metadata.id)
                 : TransformRows{instance.model_row_0, instance.model_row_1, instance.model_row_2};
         voxel_scene_.append({metadata.id, first, count, transform, metadata.local_bounds,
-                             instance.material.base_color *
-                                 glm::vec4(albedo * (1 - instance.material.metallic), 1)});
+                             glm::vec4(glm::vec3(instance.material.base_color) * albedo *
+                                           (1 - instance.material.metallic), coverage)});
     };
     for (unsigned i = 0; i < editor_ground_count_; ++i)
         append(gi_plane_first_, 2, i);
@@ -454,8 +457,16 @@ void VulkanRenderer::snapshot_voxel_scene() {
     for (const auto &draw : editor_model_draws_) {
         if ((draw.coverage & material_coverage_transparent_mask) != 0U) continue;
         const auto &submesh = editor_model_assets_[draw.asset_index].submeshes[draw.submesh_index];
-        for (unsigned i = 0; i < draw.instance_count; ++i)
-            append(submesh.gi_first, submesh.gi_count, draw.first_instance + i, submesh.gi_albedo);
+        const float cutoff = static_cast<float>(draw.coverage >> 16U) / 65535.0F;
+        for (unsigned i = 0; i < draw.instance_count; ++i) {
+            const auto record = draw.first_instance + i;
+            float coverage = 1.0F;
+            if ((draw.coverage & material_coverage_alpha_mask_bit) != 0U) {
+                const float alpha = editor_scene_instances_[record].material.base_color.a;
+                coverage = alpha > 0.0F ? submesh.gi_alpha.coverage(cutoff / alpha) : (cutoff == 0.0F ? 1.0F : 0.0F);
+            }
+            append(submesh.gi_first, submesh.gi_count, record, submesh.gi_albedo, coverage);
+        }
     }
     if (editor_terrain_visible_)
         voxel_scene_.append({{},
@@ -794,6 +805,8 @@ void VulkanRenderer::prepare_lighting(FrameContext &frame, const glm::mat4 &view
             gi_last_sun_.w != u.sun_direction_intensity.w ||
             (u.sun_direction_intensity.w > 0 &&
              (gi_last_sun_ != u.sun_direction_intensity || gi_last_sun_color_ != u.sun_color));
+        const bool sky_changed = gi_last_sky_zenith_ != u.sky_zenith ||
+                                 gi_last_sky_horizon_ != u.sky_horizon;
         const bool clouds_changed = gi_last_cloud_layer_ != u.cloud_layer ||
             (u.cloud_layer.z > 0.0F && (gi_last_cloud_wind_ != u.cloud_wind_shadow ||
                                        gi_last_cloud_gradient_ != u.cloud_gradient ||
@@ -803,7 +816,7 @@ void VulkanRenderer::prepare_lighting(FrameContext &frame, const glm::mat4 &view
             voxel_job_finishes_ ||
             (!voxel_job_active_ &&
              (!voxel_ready_ ||
-              ((sun_changed || clouds_changed) &&
+              ((sun_changed || sky_changed || clouds_changed) &&
                gi_light_elapsed_ >= 1.0 / lighting_settings_.gi_update_hz)));
         lighting_statistics_.pending_bricks = static_cast<std::uint32_t>(voxel_dirty_.count());
         if (voxel_job_active_)
@@ -1035,6 +1048,8 @@ void VulkanRenderer::record_voxel_light(VkCommandBuffer command, FrameContext &f
     gi_last_gradient_blend_ = lighting_uniforms_.cloud_storm.z;
     gi_last_sun_ = lighting_uniforms_.sun_direction_intensity;
     gi_last_sun_color_ = lighting_uniforms_.sun_color;
+    gi_last_sky_zenith_ = lighting_uniforms_.sky_zenith;
+    gi_last_sky_horizon_ = lighting_uniforms_.sky_horizon;
     voxel_ready_ = true;
     gi_light_elapsed_ = 0;
     ++lighting_statistics_.radiance_updates;

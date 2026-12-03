@@ -1457,6 +1457,7 @@ std::optional<std::uint32_t> VulkanRenderer::find_or_load_editor_texture(const P
     gpu_texture.relative_path = cache_key;
     gpu_texture.semantic = texture.semantic;
     gpu_texture.average_linear = prepared.average_linear;
+    gpu_texture.alpha_distribution = prepared.alpha_distribution;
     gpu_texture.color_space = texture.color_space;
     gpu_texture.gpu_bytes = gpu_bytes;
     const auto address_mode = texture.clamp_to_edge ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE :
@@ -2963,17 +2964,20 @@ std::optional<std::uint32_t> VulkanRenderer::publish_editor_model(const Prepared
             coverage = model.materials[source.material_index].coverage;
         }
         glm::vec3 gi_albedo(1);
+        TextureAlphaDistribution gi_alpha{};
         if (source.material_index < model.materials.size()) {
             const auto &texture = model.materials[source.material_index].base_color_texture;
             if (texture) {
                 const auto key = texture->lexically_normal().generic_string();
                 const auto found = std::ranges::find_if(
                     prepared.textures, [&](const auto &t) { return t.path == key; });
-                if (found != prepared.textures.end() && found->texture)
+                if (found != prepared.textures.end() && found->texture) {
                     gi_albedo = found->average_linear;
-                else if (const auto resident_index = find_editor_texture_asset_index(key);
-                         resident_index.has_value())
+                    gi_alpha = found->alpha_distribution;
+                } else if (const auto resident_index = find_editor_texture_asset_index(key); resident_index.has_value()) {
                     gi_albedo = editor_texture_assets_[*resident_index].average_linear;
+                    gi_alpha = editor_texture_assets_[*resident_index].alpha_distribution;
+                }
             }
         }
         std::uint32_t gi_first = 0, gi_count = 0;
@@ -3075,6 +3079,7 @@ std::optional<std::uint32_t> VulkanRenderer::publish_editor_model(const Prepared
             .gi_first = gi_first,
             .gi_count = gi_count,
             .gi_albedo = gi_albedo,
+            .gi_alpha = gi_alpha,
             .lod_first = source.lod_first,
             .lod_count = source.lod_count,
             .lod_error = lod_errors,
@@ -3723,6 +3728,8 @@ bool VulkanRenderer::apply_editor_material(
                 if (tessellation.enabled() ||
                     (coverage.value_or(submesh.coverage) & (material_coverage_transparent_mask | material_coverage_alpha_mask_bit)))
                     asset.occlusion_boxes.clear();
+                if (gi_provisioned_ && (submesh.material.base_color != material.base_color ||
+                                        submesh.material.metallic != material.metallic)) gi_scene_revision_ = 0U;
                 submesh.material = material;
                 submesh.tessellation = tessellation;
                 const auto updated_coverage = coverage.value_or(submesh.coverage) |
@@ -3730,11 +3737,11 @@ bool VulkanRenderer::apply_editor_material(
                                          material_stream_water_bit | material_stream_bank_probes_bit));
                 if (submesh.coverage != updated_coverage) {
                     const std::uint32_t diff = submesh.coverage ^ updated_coverage;
-                    const bool transparency_changed =
-                        (diff & material_coverage_transparent_mask) != 0U;
+                    const bool gi_coverage_changed = (diff & (material_coverage_transparent_mask |
+                        material_coverage_alpha_mask_bit | 0xffff0000U)) != 0U;
                     submesh.coverage = updated_coverage;
                     shadow_dirty_ = true;
-                    if (transparency_changed) {
+                    if (gi_coverage_changed) {
                         gi_scene_revision_ = 0U;
                     }
                 }

@@ -508,7 +508,8 @@ void append_weather_tools(Json& tools) {
         object_schema(
             Json{{"hour", Json{{"type", "number"}, {"minimum", 0}, {"exclusiveMaximum", 24}}},
                  {"cycle", Json{{"type", "boolean"}}},
-                 {"gi", Json{{"type", "boolean"}}}},
+                 {"gi", Json{{"type", "boolean"}}},
+                 {"gi_strength", Json{{"type", "number"}, {"minimum", 0}, {"maximum", 4}}}},
             Json::array({"hour", "cycle", "gi"})),
         false, false, true));
     tools.push_back(tool_definition(
@@ -5272,7 +5273,8 @@ void append_weather_tools(Json& tools) {
         return true;
     }
     if (name == "lighting.set") {
-        if (arguments.size() != 3 || !arguments.contains("hour") ||
+        const bool has_strength = arguments.contains("gi_strength");
+        if (arguments.size() != (has_strength ? 4U : 3U) || !arguments.contains("hour") ||
             !arguments["hour"].is_number() || !arguments.contains("cycle") ||
             !arguments["cycle"].is_boolean() || !arguments.contains("gi") ||
             !arguments["gi"].is_boolean()) {
@@ -5288,6 +5290,15 @@ void append_weather_tools(Json& tools) {
         command.lighting.hour = hour;
         command.lighting.cycle = arguments["cycle"].get<bool>();
         command.lighting.voxel_gi = arguments["gi"].get<bool>();
+        if (has_strength) {
+            const auto strength = get_finite_float(arguments, "gi_strength", 0, 4);
+            if (!strength) {
+                error = "gi_strength must be in [0,4]";
+                return false;
+            }
+            command.gi_strength_supplied = true;
+            command.lighting.gi_strength = *strength;
+        }
         return true;
     }
     if (name == "render.set_gpu_workload") {
